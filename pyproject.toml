@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jobrag"
+version = "0.1.0"
+description = "OCR + text extraction pipeline for Bangladesh government job circulars"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pymupdf>=1.24",
+    "pillow>=10.0",
+    "surya-ocr>=0.24",
+    "tqdm>=4.66",
+    # Stage 2: RAG
+    "numpy>=1.26",
+    "sentence-transformers>=3.0",
+    "chromadb>=0.5",
+    # Stage 3: answers (chat local/api backends; `extractive` works without
+    # it, but the import is lazy either way so ocr never loads it)
+    "openai>=1.40",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+web = ["streamlit>=1.30"]
+
+[project.scripts]
+jobrag = "jobrag.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

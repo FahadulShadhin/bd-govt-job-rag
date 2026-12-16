@@ -1,0 +1,12 @@
+# Keep the app chrome out of the way — the chat is the interface.
+[client]
+toolbarMode = "minimal"
+
+# A neutral light theme: no accent colour stealing attention from the text.
+[theme]
+base = "light"
+primaryColor = "#1f2937"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f7f7f8"
+textColor = "#1f2937"
+font = "sans serif"
