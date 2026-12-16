@@ -429,4 +429,4 @@ src/jobrag/
 
 Both engines implement `OCREngine.run(images, page_indices) -> list[PageOCR]`,
 so adding another (PaddleOCR, EasyOCR, a cloud API) means writing one class and
-registering it in `ocr/__init__.py`.
+registering it in `ocr/__init__.py`.  
