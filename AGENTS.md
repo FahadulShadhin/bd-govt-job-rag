@@ -11,10 +11,11 @@ post — so **preserving table structure is the core problem**, not just reading
 glyphs.
 
 Stage 1 (OCR extraction), Stage 2 (chunking, on-device embedding, ChromaDB
-vector store, hybrid BM25 + semantic retrieval, retrieval CLI) and the answer
+vector store, hybrid BM25 + semantic retrieval, retrieval CLI), the answer
 layer (the Streamlit web UI in `app.py`, with LM Studio / cloud-API /
-extractive backends and source citations) are all implemented and tested
-end-to-end.
+extractive backends and source citations), and the automated circular crawler
+(`crawler.py` / `jobrag crawl`, currently Alljobs by Teletalk) are all
+implemented and tested end-to-end.
 
 ## Commands
 
@@ -27,6 +28,10 @@ uv pip install -e ".[web]"        # optional: the Streamlit web UI
 python -m pytest tests/ -q         # all tests, pure logic (streamlit tests skip if missing)
 python eval_retrieval.py          # retrieval-quality eval (downloads models)
 
+jobrag crawl                       # download new Teletalk circular PDFs into documents/
+jobrag crawl --dry-run             # show what would be downloaded
+jobrag crawl --max-pages 1         # only the newest 20 listings
+jobrag crawl --max-jobs 5          # only the 5 newest listings
 jobrag inspect <file.pdf>          # what would happen (text layer vs scanned)
 jobrag ocr <file.pdf|dir> [-r]     # full run  (surya default, ~25 s/page)
 jobrag ocr <file.pdf> --engine tesseract   # fallback, ~1.5 s/page
@@ -36,7 +41,9 @@ jobrag retriever build-index       # chunk + embed output/*/pages.json (idempote
 jobrag rag "সহকারী শিক্ষক" [-k N] [--source STEM] [--post TEXT] [--max-age N] [--mode hybrid|semantic|bm25]
 
 jobrag watch documents/            # background: OCR new/changed PDFs + reindex
+jobrag watch documents/ --crawl teletalk  # also crawl the site every --crawl-interval (900 s)
 jobrag watch documents/ --once     # one pass (cron / launchd)
+jobrag watch documents/ --once --crawl teletalk  # crawl + OCR + reindex once
 ```
 
 The chat UI is the Streamlit app at the repository root:
@@ -95,6 +102,12 @@ flowchart TB
 
 ### Data flow (`jobrag ocr`)
 
+0. Optional front door: `crawler.Crawler` (`jobrag crawl`, or `watch --crawl`)
+   walks the site's listing pages, resolves each listing's PDF URL via the
+   detail endpoint, validates the bytes are a PDF, and atomically writes
+   `documents/<name>.pdf`. State in `~/.cache/jobrag/crawl-state.json` skips
+   known jobs (no detail/download request); it never touches `output/` or
+   ChromaDB itself — the watcher picks the new PDFs up on its next scan.
 1. `pipeline.process_pdf` SHA-256-fingerprints the source; if `meta.json`
    matches the fingerprint + config, it short-circuits (`--force` overrides).
 2. `pdf.PdfSource` probes each page: ≥ `min_text_chars` (20) of embedded text
@@ -133,9 +146,10 @@ flowchart TB
 | `chat.py` | chat turn logic: per-turn retrieve → answer → sources, slash commands (`/mode` included), `Session.mode` | `auto` degrades to extractive instead of refusing to run — invariant 15 |
 | `../app.py` | the Streamlit web UI (not part of the package): minimal chat, `st.chat_input` pinned at the bottom, streamed answers, per-answer sources, retrieval-mode selector, background-job log tail | reuses `chat.record_turn`/`no_hits_message` so UI history and no-hit messages match the CLI; sidebar widgets re-sync after setting slash commands; `watcher_log_tail()` tails `~/Library/Logs/jobrag/watch.log`
 | `pipeline.py` | orchestration, fingerprint cache, batching, artefact writing, `load_document`, `rerender` | |
-| `watch.py` | `Watcher`: poll PDFs, OCR new/changed files via `process_pdf`, prune deleted PDFs (`output/<stem>` + `delete_document`), then `build_index`; state in `~/.cache/jobrag/watch-state.json`; retry backoff; `fcntl` lock | change detection is size+mtime; no re-OCR/re-embed for unchanged files; deletions get a grace period (`--delete-grace`, persisted as `missing_since`) and are never pruned while the watched root is missing or another live PDF shares the stem |
+| `crawler.py` | `Crawler` + `JobSite` adapters (`TeletalkSite`: `/api/v1/govt-jobs/list?page=N&limit=20`, `/public-details?id=`, PDFs under `/media/<advertisement_file>`; `download_url` fallback), `HttpFetcher` (stdlib urllib, retries/backoff), atomic validated downloads into `documents/`, SHA-256 dedupe (same PDF under many listings / manual files is stored once and linked in state), state in `~/.cache/jobrag/crawl-state.json` | skip known jobs without a detail request; 7-day recheck for PDF-less listings (`--refresh` overrides); dry-run writes nothing; polite `--delay` between requests; `--max-pages` / `--max-jobs` cap a run; site adapters register in `SITES` |
+| `watch.py` | `Watcher`: optionally crawl first (`--crawl SITE`, throttled by `crawl_interval`, failures warn without aborting), poll PDFs, OCR new/changed files via `process_pdf`, prune deleted PDFs (`output/<stem>` + `delete_document`), then `build_index`; state in `~/.cache/jobrag/watch-state.json`; retry backoff; `fcntl` lock | change detection is size+mtime; no re-OCR/re-embed for unchanged files; deletions get a grace period (`--delete-grace`, persisted as `missing_since`) and are never pruned while the watched root is missing or another live PDF shares the stem; crawl downloads land in the first watched directory |
 | `progress.py` | `progress_bar` / `progress_enabled` — one tqdm bar per run, log lines routed above it | off unless stderr is a TTY; `--no-progress` / `JOBRAG_NO_PROGRESS=1` |
-| `cli.py` | argparse: `ocr` / `render` / `inspect` / `rag` / `retriever build-index` / `watch` | thin; RAG and watcher imports are lazy so `jobrag ocr` never pays for them |
+| `cli.py` | argparse: `ocr` / `render` / `inspect` / `crawl` / `rag` / `retriever build-index` / `watch` | thin; RAG and watcher imports are lazy so `jobrag ocr` never pays for them |
 
 ## Invariants — do not break these
 
@@ -222,8 +236,28 @@ flowchart TB
     ); `build_messages` keeps the current context first, clips old history
     turns' own contexts to the remaining budget, and never renumbers old
     citations. If the prompt still overflows, `chat.iter_answer` retries
-    with a 0.6× budget and only then falls back to the extractive
-    answerer.
+    with a smaller budget and only then falls back to the extractive
+    answerer. The retry prefers the context window named in the server's
+    error (`llm.context_limit_from_error`) over a blind 0.6× guess, because a
+    session created before LM Studio was reachable has no detected window at
+    all. `chat.Session.top_k` defaults to 15: the eval set's worst-ranked
+    relevant chunk sits at rank 12, so 5 would lose it, while 15 still fits
+    a 4k context after `build_messages` clips. Raise it only together with
+    the model's context length.
+
+18. **Crawling only writes PDFs into `documents/`; the watcher stays the single
+    PDF → OCR → index path.** The crawler must not write `output/` or ChromaDB
+    directly, must write atomically (`.part` + `os.replace`) only after
+    verifying a `%PDF-` header, and must keep its state in
+    `~/.cache/jobrag/crawl-state.json` so known jobs need no detail/download
+    requests. Identical PDF bytes are saved once (SHA-256 lookup against state
+    entries and pre-existing files in `documents/`); additional listings point
+    to the kept filename instead of creating duplicate files — Teletalk
+    attaches one circular to many separate job listings under distinct
+    `advertisement-*.pdf` names, which would otherwise multiply OCR and index
+    chunks. A crawl failure is a warning in the watcher, never a reason to
+    skip scanning existing files. New sites implement the `JobSite` adapter
+    and register in `SITES`; they do not fork the Crawler.
 
 ## Known issues / in progress
 
@@ -298,8 +332,18 @@ flowchart TB
   detection, deleted-PDF pruning (grace period, immediate `--once`, missing
   root safety, returning files, retry after a failed index delete, duplicate
   stems), state persistence, settle debounce, retry backoff, forced
-  reprocessing after a settings change, lock refusal and recursive scans
-  (pipeline and indexer faked; no OCR, no embeddings).
+  reprocessing after a settings change, lock refusal, recursive scans, and
+  crawl integration (downloads processed, interval throttling, offline crawl
+  warning) (pipeline, crawler and indexer faked; no OCR, no network, no
+  embeddings).
+- `tests/test_crawler.py` — the crawler with a faked HTTP transport:
+  pagination/count/max-pages/max-jobs, detail resolution
+  (`advertisement_file` and `download_url` fallback), media URL + filename,
+  state-based skip of known jobs, content-hash dedupe (same bytes under two
+  listings, and against a pre-existing manual PDF), PDF-less throttle +
+  `--refresh`, deleted/corrupt local PDF replacement, non-PDF rejection +
+  retry, detail/listing failure isolation, dry-run, politeness delay, corrupt
+  state, and `HttpFetcher` retry/backoff rules (no network, milliseconds).
 - When fixing a rendering bug, **add a synthetic-block test first** (build
   `Block`/`PageOCR` by hand), then verify against the real artefacts with
   `jobrag render output/*`.
@@ -335,9 +379,16 @@ flowchart TB
 - Background watcher: `jobrag watch documents/` (state in
   `~/.cache/jobrag/watch-state.json`). On macOS
   `scripts/install-watch-agent.sh` installs the `com.jobrag.watch`
-  LaunchAgent (starts at login, restarts on crash); logs go to
-  `~/Library/Logs/jobrag/watch.log`. The script's flags are `--start`,
-  `--stop`, `--restart`, `--status`, `--logs`, `--uninstall`.
+  LaunchAgent running `jobrag watch documents --crawl teletalk` (starts at
+  login, restarts on crash); logs go to `~/Library/Logs/jobrag/watch.log`.
+  The script's flags are `--start`, `--stop`, `--restart`, `--status`,
+  `--logs`, `--uninstall`.
+- Crawler: `jobrag crawl` (Alljobs by Teletalk public API; state in
+  `~/.cache/jobrag/crawl-state.json`, override with `JOBRAG_CRAWL_STATE`).
+  The API caps `limit` at 20 per page; a full listing currently takes ~21
+  list requests and one detail request per unseen job, with a 0.5 s pause
+  between requests. Downloads keep the site's `advertisement-<timestamp>.pdf`
+  names, matching the pre-existing files in `documents/`.
 - Chat backends read `.env` in the working directory (copy `.env.example`);
   shell variables override it. LM Studio's server listens on
   `http://localhost:1234/v1` and needs `LM_API_TOKEN` (≥ 0.3.29). Chat

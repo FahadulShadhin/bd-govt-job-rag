@@ -1602,6 +1602,58 @@ def test_context_overflow_retries_with_a_smaller_prompt_then_answers():
     )
 
 
+def test_context_overflow_uses_the_servers_limit_when_budget_is_unknown():
+    """A stale session may have context_tokens=0; the retry must still fit."""
+    import types
+
+    import jobrag.chat as chat_mod
+    from jobrag.answer import estimate_tokens
+    from jobrag.chat import Session
+    from jobrag.llm import LLMConfig, LLMError
+
+    calls = []
+
+    class UnknownBudgetClient:
+        prompt_budget = None
+        config = types.SimpleNamespace(max_tokens=1024)
+
+        def stream(self, messages):
+            calls.append(messages)
+            if len(calls) == 1:
+                raise LLMError(
+                    "Error code: 400 - Prompt is too long: 12953 tokens > "
+                    "4562 maximum context length"
+                )
+            yield "উত্তর [1]"
+
+    session = Session(
+        config=LLMConfig(
+            backend="local", base_url="http://localhost:1234/v1",
+            api_key="k", model="m",
+        )
+    )
+    session._client = UnknownBudgetClient()
+    hits = [_hit("**পদের নাম:** কম্পিউটার অপারেটর\n" + "ক" * 5000)]
+
+    out = "".join(chat_mod.iter_answer(session, "নতুন প্রশ্ন", hits))
+
+    assert "উত্তর [1]" in out
+    assert len(calls) == 2
+    second_tokens = sum(estimate_tokens(m["content"]) + 8 for m in calls[1])
+    # (4562 - 1024 reply - 64 overhead) * 0.8 estimator margin
+    assert second_tokens <= 2779
+    assert second_tokens < sum(
+        estimate_tokens(m["content"]) + 8 for m in calls[0]
+    )
+
+
+def test_session_defaults_to_fifteen_chunks_per_answer():
+    from jobrag.chat import Session
+    from jobrag.llm import LLMConfig
+
+    assert Session(config=LLMConfig(backend="extractive")).top_k == 15
+
+
 def test_chat_commands_update_the_session():
     import io
 
@@ -1779,7 +1831,11 @@ def test_missing_model_errors_name_the_model():
 
 
 def test_context_length_errors_are_typed_and_actionable():
-    from jobrag.llm import ContextLengthError, is_context_length_error
+    from jobrag.llm import (
+        ContextLengthError,
+        context_limit_from_error,
+        is_context_length_error,
+    )
 
     class APIError(Exception):
         pass
@@ -1794,6 +1850,11 @@ def test_context_length_errors_are_typed_and_actionable():
     assert "context window" in message
     assert "JOBRAG_CONTEXT_TOKENS" in message
     assert is_context_length_error(excinfo.value)
+    assert context_limit_from_error(excinfo.value) == 4562
+    assert context_limit_from_error(
+        APIError("This model's maximum context length is 8192 tokens")
+    ) == 8192
+    assert context_limit_from_error(APIError("context_length_exceeded")) is None
 
 
 def test_load_env_file_strips_inline_comments_but_keeps_inner_hashes(

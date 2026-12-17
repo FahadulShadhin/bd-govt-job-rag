@@ -1,5 +1,5 @@
 """Command line interface: ``jobrag ocr`` / ``render`` / ``inspect`` /
-``rag`` / ``retriever`` / ``watch``.
+``crawl`` / ``rag`` / ``retriever`` / ``watch``.
 
 RAG imports stay lazy inside their ``_cmd_*`` functions (except
 ``llm.BACKENDS``, which is a plain tuple from a dependency-free module) so
@@ -18,6 +18,7 @@ import pymupdf
 
 from . import __version__
 from .config import DROP_LABELS, OcrConfig, TABLE_STYLES, parse_page_range
+from .crawler import SITE_NAMES
 from .ocr import available_engines
 from .pdf import PdfSource
 from .pipeline import process_pdf, rerender
@@ -102,6 +103,51 @@ def _build_parser() -> argparse.ArgumentParser:
     inspect.add_argument(
         "--engine", choices=available_engines(), default="surya",
         help="engine that would be used",
+    )
+
+    crawl = sub.add_parser(
+        "crawl",
+        help="download new job circular PDFs from job sites into documents/",
+    )
+    crawl.add_argument(
+        "--site", choices=SITE_NAMES, default="teletalk",
+        help="job site to crawl (default: teletalk)",
+    )
+    crawl.add_argument(
+        "-o", "--out", type=Path, default=Path("documents"),
+        help="directory for downloaded PDFs (default: ./documents)",
+    )
+    crawl.add_argument(
+        "--max-pages", type=int, default=None, metavar="N",
+        help="only read the first N listing pages (newest first)",
+    )
+    crawl.add_argument(
+        "--max-jobs", type=int, default=None, metavar="N",
+        help="only process the first N listings (newest first)",
+    )
+    crawl.add_argument(
+        "--delay", type=float, default=0.5, metavar="SECONDS",
+        help="pause between HTTP requests (default: 0.5)",
+    )
+    crawl.add_argument(
+        "--timeout", type=float, default=30.0, metavar="SECONDS",
+        help="per-request timeout (default: 30)",
+    )
+    crawl.add_argument(
+        "--retries", type=int, default=3,
+        help="retries for transient HTTP errors (default: 3)",
+    )
+    crawl.add_argument(
+        "--dry-run", action="store_true",
+        help="list what would be downloaded without writing files or state",
+    )
+    crawl.add_argument(
+        "--refresh", action="store_true",
+        help="re-resolve every listing even if it was seen before",
+    )
+    crawl.add_argument(
+        "--state", type=Path, default=None,
+        help="crawler bookkeeping file (default: ~/.cache/jobrag/crawl-state.json)",
     )
 
     rag = sub.add_parser("rag", help="retrieve job postings matching a query")
@@ -198,6 +244,32 @@ def _build_parser() -> argparse.ArgumentParser:
     watch.add_argument(
         "--state", type=Path, default=None,
         help="bookkeeping file (default: ~/.cache/jobrag/watch-state.json)",
+    )
+    watch.add_argument(
+        "--crawl", choices=SITE_NAMES, default=None, metavar="SITE",
+        help="also crawl a job site for new circular PDFs into the watched "
+             "folder (choices: " + ", ".join(SITE_NAMES) + ")",
+    )
+    watch.add_argument(
+        "--crawl-interval", type=float, default=900.0, metavar="SECONDS",
+        help="seconds between crawl passes in the daemon (default: 900; "
+             "--once always crawls)",
+    )
+    watch.add_argument(
+        "--crawl-delay", type=float, default=0.5, metavar="SECONDS",
+        help="pause between crawler HTTP requests (default: 0.5)",
+    )
+    watch.add_argument(
+        "--crawl-max-pages", type=int, default=None, metavar="N",
+        help="only read the first N listing pages per crawl",
+    )
+    watch.add_argument(
+        "--crawl-max-jobs", type=int, default=None, metavar="N",
+        help="only process the first N listings per crawl",
+    )
+    watch.add_argument(
+        "--crawl-state", type=Path, default=None,
+        help="crawler bookkeeping file (default: ~/.cache/jobrag/crawl-state.json)",
     )
     return parser
 
@@ -343,6 +415,51 @@ def _cmd_rag(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_crawl(summary: dict, dry_run: bool = False) -> None:
+    site = summary.get("site", "?")
+    if summary.get("error"):
+        print(f"  ! crawl ({site}) failed: {summary['error']}", file=sys.stderr)
+        return
+    mode = " [dry run]" if dry_run else ""
+    print(
+        f"crawl ({site}){mode}: {summary['listings']} listing(s), "
+        f"{len(summary['downloaded'])} new PDF(s), "
+        f"{len(summary.get('duplicates', []))} duplicate(s) linked, "
+        f"{summary['existing']} already present, "
+        f"{summary['skipped']} skipped, "
+        f"{len(summary['failed'])} failed"
+    )
+    for path in summary["downloaded"]:
+        print(f"  downloaded: {path}")
+    for filename, kept in summary.get("duplicates", []):
+        print(f"  linked: {filename} (identical to {kept})")
+    for label, filename, url in summary.get("planned", []):
+        print(f"  would download: {filename} — {label} ({url})")
+    for key, error in summary["failed"]:
+        print(f"  ! {key}: {error}", file=sys.stderr)
+
+
+def _cmd_crawl(args: argparse.Namespace) -> int:
+    from .crawler import Crawler
+
+    crawler = Crawler(
+        site=args.site,
+        out_dir=args.out,
+        delay=args.delay,
+        timeout=args.timeout,
+        retries=args.retries,
+        state_path=args.state,
+    )
+    summary = crawler.run(
+        max_pages=args.max_pages,
+        max_jobs=args.max_jobs,
+        dry_run=args.dry_run,
+        refresh=args.refresh,
+    )
+    _print_crawl(summary, dry_run=args.dry_run)
+    return 1 if summary["failed"] else 0
+
+
 def _cmd_watch(args: argparse.Namespace) -> int:
     # Imported lazily: `jobrag ocr` should not pay for the watcher's imports.
     from .watch import Watcher
@@ -371,6 +488,12 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         state_path=args.state,
         force=args.force,
         delete_grace=args.delete_grace,
+        crawl_site=args.crawl,
+        crawl_interval=args.crawl_interval,
+        crawl_delay=args.crawl_delay,
+        crawl_max_pages=args.crawl_max_pages,
+        crawl_max_jobs=args.crawl_max_jobs,
+        crawl_state_path=args.crawl_state,
     )
 
     if not args.once:
@@ -378,6 +501,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         return 0
 
     summary = watcher.run_once()
+    crawled = summary.get("crawled")
+    if crawled is not None:
+        _print_crawl(crawled)
     removed = summary.get("removed", [])
     if not summary["processed"] and not summary["failed"] and not removed:
         print(f"watcher: {summary['scanned']} PDF(s) up to date")
@@ -396,7 +522,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         )
     if summary["index_error"]:
         print(f"  ! index refresh failed: {summary['index_error']}", file=sys.stderr)
-    return 1 if summary["failed"] or summary["index_error"] else 0
+    crawl_failed = bool(
+        crawled and (crawled.get("error") or crawled.get("failed"))
+    )
+    return 1 if summary["failed"] or summary["index_error"] or crawl_failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -412,6 +541,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_render(args)
         if args.command == "inspect":
             return _cmd_inspect(args)
+        if args.command == "crawl":
+            return _cmd_crawl(args)
         if args.command == "retriever":
             return _cmd_retriever_build_index(args)
         if args.command == "watch":

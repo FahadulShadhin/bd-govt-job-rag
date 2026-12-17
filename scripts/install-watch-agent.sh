@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Manage the macOS LaunchAgent that runs `jobrag watch documents` in the
-# background: it polls for new/changed PDFs, OCRs them, and refreshes the
-# ChromaDB index.  No terminal needed.
+# Manage the macOS LaunchAgent that runs `jobrag watch documents --crawl teletalk`
+# in the background: it crawls new circular PDFs, OCRs new/changed files, and
+# refreshes the ChromaDB index.  No terminal needed.
 #
 #   scripts/install-watch-agent.sh              # install + start now
 #   scripts/install-watch-agent.sh --start      # start (if installed)
@@ -144,6 +144,8 @@ cat > "$PLIST" <<PLIST
         <string>$JOBRAG</string>
         <string>watch</string>
         <string>documents</string>
+        <string>--crawl</string>
+        <string>teletalk</string>
     </array>
     <key>WorkingDirectory</key>
     <string>$ROOT</string>

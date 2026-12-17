@@ -398,3 +398,82 @@ def test_recursive_scan_finds_nested_pdfs(tmp_path):
 
     assert [p.name for p in flat] == ["b.pdf"]
     assert sorted(p.name for p in nested) == ["a.pdf", "b.pdf"]
+
+
+# ---------------------------------------------------------------------
+# Crawling integration
+# ---------------------------------------------------------------------
+
+def test_watch_crawls_new_pdfs_into_the_watched_folder(tmp_path, pipeline, monkeypatch):
+    calls = []
+
+    class FakeCrawler:
+        def __init__(self, site, out_dir, delay=0.0, state_path=None, **kwargs):
+            calls.append({"site": site, "out_dir": Path(out_dir), "state_path": state_path})
+
+        def run(self, max_pages=None, max_jobs=None, dry_run=False, refresh=False):
+            pdf = _pdf(Path(calls[-1]["out_dir"]) / "advertisement-999.pdf")
+            return {
+                "site": "teletalk",
+                "listings": 1,
+                "downloaded": [pdf],
+                "existing": 0,
+                "skipped": 0,
+                "planned": [],
+                "failed": [],
+            }
+
+    monkeypatch.setattr(watch_mod, "Crawler", FakeCrawler)
+    watcher = _watcher(tmp_path, crawl_site="teletalk", crawl_max_pages=2)
+
+    summary = watcher.run_once()
+
+    assert calls[0]["site"] == "teletalk"
+    assert calls[0]["out_dir"] == tmp_path / "documents"
+    assert summary["crawled"]["listings"] == 1
+    assert [r.source.name for r in summary["processed"]] == ["advertisement-999.pdf"]
+    assert pipeline["process"] == [tmp_path / "documents" / "advertisement-999.pdf"]
+
+
+def test_watch_crawl_respects_interval_and_survives_failures(tmp_path, pipeline, monkeypatch):
+    calls = []
+
+    class CountingCrawler:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self, max_pages=None, max_jobs=None, dry_run=False, refresh=False):
+            calls.append("crawl")
+            return {
+                "site": "teletalk", "listings": 0, "downloaded": [],
+                "existing": 0, "skipped": 0, "planned": [], "failed": [],
+            }
+
+    monkeypatch.setattr(watch_mod, "Crawler", CountingCrawler)
+    watcher = _watcher(tmp_path, crawl_site="teletalk", crawl_interval=3600)
+    watcher.run_once()
+    watcher._tick(immediate=False, reconcile=False)
+    assert calls == ["crawl"], "the daemon does not crawl on every scan"
+
+    watcher._last_crawl = 0  # force the interval to elapse
+    watcher._tick(immediate=False, reconcile=False)
+    assert calls == ["crawl", "crawl"]
+
+    class OfflineCrawler:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self, *args, **kwargs):
+            raise RuntimeError("site offline")
+
+    _pdf(tmp_path / "documents" / "a.pdf")
+    monkeypatch.setattr(watch_mod, "Crawler", OfflineCrawler)
+    failing = _watcher(tmp_path, crawl_site="teletalk")
+    summary = failing.run_once()
+    assert summary["crawled"]["error"] == "site offline"
+    assert [r.source.name for r in summary["processed"]] == ["a.pdf"]
+
+
+def test_watch_rejects_unknown_crawl_site(tmp_path):
+    with pytest.raises(ValueError):
+        _watcher(tmp_path, crawl_site="nope")

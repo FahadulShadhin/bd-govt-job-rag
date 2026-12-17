@@ -343,10 +343,13 @@ def extractive_answer(query: str, hits: Sequence[Dict[str, Any]]) -> str:
         selected.append((i, meta, fresh))
 
     if not selected:
+        # Retrieval did return rows, so the index exists; the mismatch is
+        # vocabulary (often an English question over Bangla circulars).
         return (
-            "None of the retrieved chunks contain the query terms — "
-            "try rephrasing, or check that the index is built "
-            "(`jobrag retriever build-index`)."
+            "None of the retrieved chunks contain the query terms — the "
+            "index is built, but the closest postings use different "
+            "wording. Try shorter keywords (Bangla or English), e.g. "
+            "`সহকারী শিক্ষক` or `বয়সসীমা`."
         )
 
     parts = ["From the indexed circulars:"]

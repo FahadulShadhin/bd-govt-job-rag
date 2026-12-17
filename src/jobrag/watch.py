@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .config import OcrConfig
+from .crawler import SITE_NAMES, Crawler
 from .pipeline import DocumentResult, process_pdf
 from .retriever import build_index
 from .vector_store import delete_document
@@ -91,7 +92,18 @@ class Watcher:
         state_path: str | Path | None = None,
         force: bool = False,
         delete_grace: float = 30.0,
+        crawl_site: Optional[str] = None,
+        crawl_interval: float = 900.0,
+        crawl_delay: float = 0.5,
+        crawl_max_pages: Optional[int] = None,
+        crawl_max_jobs: Optional[int] = None,
+        crawl_state_path: str | Path | None = None,
     ) -> None:
+        if crawl_site is not None and crawl_site not in SITE_NAMES:
+            raise ValueError(
+                f"unknown crawl site {crawl_site!r} "
+                f"(choose from: {', '.join(SITE_NAMES)})"
+            )
         self.paths = [Path(p) for p in paths] or [Path("documents")]
         self.out_root = Path(out_root)
         self.config = config or OcrConfig()
@@ -100,6 +112,15 @@ class Watcher:
         self.delete_grace = max(0.0, float(delete_grace))
         self.recursive = recursive
         self.state_path = Path(state_path) if state_path else DEFAULT_STATE_PATH
+        self.crawl_site = crawl_site
+        self.crawl_interval = max(1.0, float(crawl_interval))
+        self.crawl_delay = max(0.0, float(crawl_delay))
+        self.crawl_max_pages = crawl_max_pages
+        self.crawl_max_jobs = crawl_max_jobs
+        self.crawl_state_path = (
+            Path(crawl_state_path) if crawl_state_path else None
+        )
+        self._last_crawl: Optional[float] = None
         self._force_pass = bool(force)
         self._state = self._load_state()
         self._pending: Dict[str, Dict[str, Any]] = {}
@@ -375,11 +396,87 @@ class Watcher:
         return pruned, touched
 
     # -----------------------------------------------------------------
+    # Crawling
+    # -----------------------------------------------------------------
+
+    def _crawl_target_dir(self) -> Optional[Path]:
+        """The watched folder new downloads should land in."""
+        for path in self.paths:
+            if path.is_dir():
+                return path
+            if not path.exists() and path.suffix.lower() != ".pdf":
+                try:
+                    path.mkdir(parents=True, exist_ok=True)
+                    return path
+                except OSError:
+                    return None
+        return None
+
+    def _maybe_crawl(self, now: float, immediate: bool) -> Optional[Dict[str, Any]]:
+        """Run a crawl pass when due; failures never abort the scan."""
+        if not self.crawl_site:
+            return None
+        if (
+            not immediate
+            and self._last_crawl is not None
+            and now - self._last_crawl < self.crawl_interval
+        ):
+            return None
+        self._last_crawl = now
+        directory = self._crawl_target_dir()
+        if directory is None:
+            _logger.warning("crawl skipped: no watched directory to download into")
+            return None
+        try:
+            crawler = Crawler(
+                site=self.crawl_site,
+                out_dir=directory,
+                delay=self.crawl_delay,
+                state_path=self.crawl_state_path,
+            )
+            summary = crawler.run(
+                max_pages=self.crawl_max_pages,
+                max_jobs=self.crawl_max_jobs,
+            )
+        except Exception as exc:
+            _logger.warning("crawl (%s) failed: %s", self.crawl_site, exc)
+            return {
+                "site": self.crawl_site,
+                "error": str(exc),
+                "listings": 0,
+                "downloaded": [],
+                "duplicates": [],
+                "existing": 0,
+                "skipped": 0,
+                "planned": [],
+                "failed": [],
+            }
+        _logger.info(
+            "crawl (%s): %d listing(s), %d new PDF(s), %d duplicate(s) linked, "
+            "%d already present, %d skipped, %d failed",
+            self.crawl_site,
+            summary["listings"],
+            len(summary["downloaded"]),
+            len(summary.get("duplicates", [])),
+            summary["existing"],
+            summary["skipped"],
+            len(summary["failed"]),
+        )
+        for path in summary["downloaded"]:
+            _logger.info("crawl: downloaded %s", path.name)
+        for filename, kept in summary.get("duplicates", []):
+            _logger.info("crawl: %s is identical to %s", filename, kept)
+        for key, error in summary["failed"]:
+            _logger.warning("crawl: %s failed: %s", key, error)
+        return summary
+
+    # -----------------------------------------------------------------
     # One pass
     # -----------------------------------------------------------------
 
     def _tick(self, immediate: bool, reconcile: bool) -> Dict[str, Any]:
         now = time.time()
+        crawled = self._maybe_crawl(now, immediate)
         pdfs = self.scan()
         self._warn_duplicate_stems(pdfs)
 
@@ -497,6 +594,7 @@ class Watcher:
             "removed": removed,
             "indexed": indexed,
             "index_error": index_error,
+            "crawled": crawled,
         }
 
     def run_once(self) -> Dict[str, Any]:

@@ -466,9 +466,14 @@ def _render_sidebar(session: Session) -> Optional[int]:
             "Chunks per answer",
             min_value=1,
             max_value=50,
-            value=50,
+            value=15,
             key="jr_top_k",
             on_change=_sync_session_from_widgets,
+            help=(
+                "More chunks give the model more evidence but consume its "
+                "context window. 15 covers the eval set's worst-ranked "
+                "match; the prompt is still clipped to the model's window."
+            ),
         )
         st.selectbox(
             "Retrieval",

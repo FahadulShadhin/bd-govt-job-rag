@@ -89,6 +89,34 @@ def is_context_length_error(exc: BaseException) -> bool:
     return any(hint in text for hint in _CONTEXT_ERROR_HINTS)
 
 
+_CONTEXT_LIMIT_PATTERNS = (
+    # LM Studio / llama.cpp: "12953 tokens > 4562 maximum context length"
+    re.compile(r">\s*(\d+)\s*(?:tokens?)?", re.IGNORECASE),
+    # OpenAI-style: "maximum context length is 4096 tokens"
+    re.compile(
+        r"maximum context length(?:\s+is|\s+of)?\s*[:=]?\s*(\d+)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"context window(?:\s+is|\s+of)?\s*[:=]?\s*(\d+)", re.IGNORECASE),
+)
+
+
+def context_limit_from_error(exc: BaseException) -> Optional[int]:
+    """Extract the server's context window from a context-length error.
+
+    Returns ``None`` when the message names no usable number.  Used by the
+    chat retry loop when the session was built without a detected window.
+    """
+    text = str(exc)
+    for pattern in _CONTEXT_LIMIT_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            value = int(match.group(1))
+            if value >= 256:
+                return value
+    return None
+
+
 class _AuthRequired(Exception):
     """The local server answered, but refused us (401/403).  Private."""
 

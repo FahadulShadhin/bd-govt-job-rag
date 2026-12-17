@@ -32,7 +32,13 @@ from .answer import (
     prompt_budget_of,
     synthesize,
 )
-from .llm import LLMClient, LLMConfig, LLMError, is_context_length_error
+from .llm import (
+    LLMClient,
+    LLMConfig,
+    LLMError,
+    context_limit_from_error,
+    is_context_length_error,
+)
 from .retriever import RETRIEVAL_MODES, build_where, retrieve
 
 _logger = logging.getLogger(__name__)
@@ -252,7 +258,10 @@ class Session:
     """Everything that survives across turns in the web UI."""
 
     config: LLMConfig
-    top_k: int = 50
+    #: Chunks per answer.  15 covers the measured worst-case rank (12) on the
+    #: eval set while ``build_messages`` still clips the prompt to the model's
+    #: window; raising it only helps after raising LM Studio's context.
+    top_k: int = 15
     mode: str = "hybrid"
     filters: Filters = field(default_factory=Filters)
     history: List[Dict[str, str]] = field(default_factory=list)
@@ -317,8 +326,20 @@ def iter_answer(session: Session, query: str, hits: Sequence[Dict[str, Any]]):
             if is_context_length_error(exc) and retries < 2:
                 # The prompt overflowed the server's window despite (or
                 # without) the estimator.  Retry tighter before giving up.
+                # Prefer the server's own reported limit: when context
+                # auto-detection failed at session start (budget is None),
+                # guessing 2500 can still be too big for a 4k window.
                 retries += 1
-                budget = int(budget * 0.6) if budget else 2500
+                ceiling = context_limit_from_error(exc)
+                if ceiling:
+                    reply = int(getattr(getattr(client, "config", None), "max_tokens", 1024))
+                    ceiling = max(400, ceiling - max(256, reply) - 64)
+                    # The estimator can undercount on some tokenizers; keep
+                    # a margin instead of filling the whole window.
+                    ceiling = int(ceiling * 0.8)
+                    budget = min(int(budget * 0.6), ceiling) if budget else ceiling
+                else:
+                    budget = int(budget * 0.6) if budget else 2500
                 budget = max(400, budget)
                 _logger.info(
                     "prompt exceeded the context window; retrying with a "
