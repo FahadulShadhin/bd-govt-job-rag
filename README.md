@@ -110,6 +110,11 @@ Each PDF produces `output/<stem>/`:
 | `document.txt` | Same content as plain text |
 | `pages.json` | Per-page blocks with labels, bboxes, confidence |
 | `meta.json` | Provenance: source path, SHA-256, engine, DPI, warnings |
+| `chunks.md` | Human-readable chunk export: each job record as a field/value table, paragraphs as quotes, with page, metadata and ChromaDB chunk id |
+
+`chunks.md` is written automatically by the indexer — the watcher refreshes it
+for every new output, and `jobrag retriever build-index` also backfills outputs
+that predate it without re-embedding unchanged documents.
 
 Re-running an unchanged PDF is a no-op (fingerprint cache); `--force` redoes it.
 Table rows are rendered as labelled records (`**পদ সংখ্যা:** ০১ (এক)টি`) by
@@ -224,7 +229,7 @@ the package first (`uv pip install -e .`) so the scripts can find the
 - `crawler.py` — download new circular PDFs from job sites into `documents/`
 - `pipeline.py`, `pdf.py`, `ocr/` — extraction (Surya default, Tesseract fallback)
 - `htmlfrag.py`, `render.py` — HTML fragments → tables/paragraphs → markdown
-- `chunking.py`, `embedding.py`, `bm25.py`, `vector_store.py`, `retriever.py` — retrieval
+- `chunking.py`, `chunks_md.py`, `embedding.py`, `bm25.py`, `vector_store.py`, `retriever.py` — retrieval
 - `answer.py`, `llm.py`, `chat.py` — the answer layer
 - `watch.py`, `progress.py` — background processing, periodic crawl + progress output
 

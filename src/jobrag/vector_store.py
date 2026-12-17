@@ -83,6 +83,22 @@ def _ensure_client() -> tuple["chromadb.PersistentClient", "chromadb.Collection"
 # Public API
 # ---------------------------------------------------------------------
 
+def default_chunk_id(index: int, chunk: Dict[str, Any]) -> str:
+    """Deterministic ChromaDB id for *chunk* at *index* within its document.
+
+    Uses provenance + position rather than just the text, so re-indexing the
+    same document overwrites its own rows instead of duplicating them.  Kept
+    public so the Markdown chunk export shows the same ids as the database.
+    """
+    meta = chunk.get("meta", {})
+    seed = (
+        f"{meta.get('source_pdf', 'unknown')}"
+        f":{meta.get('page', 0)}:{index}:{chunk.get('text', '')[:80]}"
+    )
+    short = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:10]
+    return f"chunk_{index:04d}_{short}"
+
+
 def add_chunks(
     chunks: List[Dict[str, Any]],
     embeddings: np.ndarray,
@@ -108,8 +124,6 @@ def add_chunks(
     List[str]
         The IDs that were written (either user‑provided or generated).
     """
-    import uuid
-
     client, collection = _ensure_client()
 
     N = len(chunks)
@@ -126,15 +140,7 @@ def add_chunks(
     # provenance + position rather than the text, so re-indexing the same
     # document overwrites its own rows instead of duplicating them.
     if ids is None:
-        ids = []
-        for i, c in enumerate(chunks):
-            meta = c.get("meta", {})
-            seed = (
-                f"{meta.get('source_pdf', 'unknown')}"
-                f":{meta.get('page', 0)}:{i}:{chunks[i].get('text', '')[:80]}"
-            )
-            short = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:10]
-            ids.append(f"chunk_{i:04d}_{short}")
+        ids = [default_chunk_id(i, chunk) for i, chunk in enumerate(chunks)]
 
     # ChromaDB expects lists; convert numpy types to Python natives.
     ids_list = list(ids)

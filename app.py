@@ -149,6 +149,19 @@ header[data-testid="stHeader"] { background: transparent; }
     line-height: 1.6;
     color: rgba(128, 128, 128, 0.95);
 }
+.jr-source-text {
+    margin: 0.15rem 0 0.65rem 0.7rem;
+    padding: 0.1rem 0 0.1rem 0.65rem;
+    border-left: 2px solid rgba(128, 128, 128, 0.22);
+    font-size: 0.78rem;
+    line-height: 1.55;
+    color: rgba(128, 128, 128, 0.95);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.jr-source-text strong {
+    font-weight: 600;
+}
 
 /* slash-command output: plain, pre-wrapped, aligned with message text */
 .jr-notice {
@@ -179,6 +192,24 @@ header[data-testid="stHeader"] { background: transparent; }
     line-height: 1.65;
 }
 
+/* suggested questions in the empty state */
+.jr-suggest-label {
+    margin: 1.35rem 0 0.35rem;
+    text-align: center;
+    color: rgba(128, 128, 128, 0.95);
+    font-size: 0.78rem;
+}
+.st-key-jr-suggestions {
+    justify-content: center;
+}
+.st-key-jr-suggestions button {
+    border-radius: 999px;
+    min-height: 2.1rem;
+    padding: 0.25rem 0.8rem;
+    font-size: 0.8rem;
+    line-height: 1.25;
+}
+
 /* input + sidebar */
 [data-testid="stChatInput"] { border-radius: 0.9rem; }
 [data-testid="stChatInput"] textarea { font-size: 0.95rem; }
@@ -195,6 +226,15 @@ _EMPTY_HTML = (
     "vacancy counts — in Bangla or English.<br>"
     "Type <code>/help</code> for commands.</div>"
     "</div>"
+)
+
+#: Clickable starter questions shown before the first message.
+_SUGGESTED_QUESTIONS = (
+    "কম্পিউটার অপারেটর পদের বয়সসীমা কত?",
+    "সহকারী শিক্ষক পদের শিক্ষাগত যোগ্যতা কী?",
+    "সহকারী প্রোগ্রামার পদের বেতন স্কেল কত?",
+    "পরীক্ষার ফি কত এবং কীভাবে জমা দিতে হয়?",
+    "What is the online application deadline?",
 )
 
 #: Terminal styling can leak into the web stream when the Streamlit server's
@@ -307,6 +347,11 @@ def _source_labels(hits: Sequence[Dict[str, Any]]) -> List[str]:
     return [hit_label(i, hit) for i, hit in enumerate(hits, 1)]
 
 
+def _source_texts(hits: Sequence[Dict[str, Any]]) -> List[str]:
+    """The retrieved chunk texts matching :func:`_source_labels`."""
+    return [str(hit.get("document", "") or "") for hit in hits]
+
+
 def _clear_conversation(session: Session) -> None:
     """Forget the visible conversation and the model's replay history."""
     st.session_state["jr_messages"] = []
@@ -389,17 +434,35 @@ def _render_notice(text: str) -> None:
     )
 
 
-def _render_sources(labels: Sequence[str]) -> None:
-    """A collapsed citation list under an answer."""
+def _format_source_text(text: str) -> str:
+    """Escape a retrieved chunk and keep its simple bold field labels."""
+    escaped = html.escape(text.strip())
+    return re.sub(
+        r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped, flags=re.S
+    )
+
+
+def _render_sources(
+    labels: Sequence[str],
+    texts: Optional[Sequence[str]] = None,
+) -> None:
+    """A collapsed citation list under an answer, with retrieved text."""
     if not labels:
         return
     title = "Sources" if len(labels) == 1 else f"Sources · {len(labels)}"
     with st.expander(title, expanded=False):
-        for label in labels:
+        for index, label in enumerate(labels):
             st.markdown(
                 f'<div class="jr-source">{html.escape(label)}</div>',
                 unsafe_allow_html=True,
             )
+            text = texts[index] if texts and index < len(texts) else ""
+            if text:
+                st.markdown(
+                    '<div class="jr-source-text">'
+                    f"{_format_source_text(text)}</div>",
+                    unsafe_allow_html=True,
+                )
 
 
 def _render_message(message: Dict[str, Any]) -> None:
@@ -409,7 +472,33 @@ def _render_message(message: Dict[str, Any]) -> None:
         return
     with st.chat_message(message.get("role", "assistant")):
         st.markdown(message.get("content", ""))
-        _render_sources(message.get("sources") or [])
+        _render_sources(
+            message.get("sources") or [],
+            message.get("source_texts"),
+        )
+
+
+def _render_suggestions() -> Optional[str]:
+    """Clickable starter questions for the empty state.
+
+    Returns the selected question, if any.
+    """
+    st.markdown(
+        '<div class="jr-suggest-label">Try asking</div>',
+        unsafe_allow_html=True,
+    )
+    chosen: Optional[str] = None
+    with st.container(
+        key="jr-suggestions",
+        horizontal=True,
+        wrap=True,
+        horizontal_alignment="center",
+        gap="small",
+    ):
+        for index, question in enumerate(_SUGGESTED_QUESTIONS):
+            if st.button(question, key=f"jr_suggest_{index}"):
+                chosen = question
+    return chosen
 
 
 def _render_header(session: Session) -> None:
@@ -580,12 +669,18 @@ def _run_turn(session: Session, query: str) -> None:
             answer = chat_mod.no_hits_message(session)
             st.markdown(answer)
             messages.append(
-                {"role": "assistant", "content": answer, "sources": []}
+                {
+                    "role": "assistant",
+                    "content": answer,
+                    "sources": [],
+                    "source_texts": [],
+                }
             )
             session.last_answer = answer
             return
 
         labels = _source_labels(hits)
+        texts = _source_texts(hits)
 
         # Local models can take several seconds to emit the first token;
         # a quiet placeholder beats an empty bubble.  It is cleared as soon
@@ -627,7 +722,12 @@ def _run_turn(session: Session, query: str) -> None:
                 answer = note
                 _render_notice(note)
             messages.append(
-                {"role": "assistant", "content": answer, "sources": labels}
+                {
+                    "role": "assistant",
+                    "content": answer,
+                    "sources": labels,
+                    "source_texts": texts,
+                }
             )
             chat_mod.record_turn(session, query, hits, answer)
             return
@@ -637,9 +737,14 @@ def _run_turn(session: Session, query: str) -> None:
             answer = "The backend returned an empty answer. Try again."
             _render_notice(answer)
 
-        _render_sources(labels)
+        _render_sources(labels, texts)
         messages.append(
-            {"role": "assistant", "content": answer, "sources": labels}
+            {
+                "role": "assistant",
+                "content": answer,
+                "sources": labels,
+                "source_texts": texts,
+            }
         )
         chat_mod.record_turn(session, query, hits, answer)
 
@@ -701,6 +806,7 @@ def main() -> None:
     # arrives, otherwise it would sit above the first message until the
     # next rerun.
     empty_slot = st.empty()
+    suggested: Optional[str] = None
     if not messages:
         with empty_slot.container():
             st.markdown(_EMPTY_HTML, unsafe_allow_html=True)
@@ -709,11 +815,15 @@ def main() -> None:
                     "The index is empty — run "
                     "`jobrag retriever build-index` first."
                 )
+            else:
+                suggested = _render_suggestions()
 
     for message in messages:
         _render_message(message)
 
     prompt = st.chat_input("Ask about a post, qualification, age limit…")
+    if not prompt and suggested:
+        prompt = suggested
     if prompt:
         prompt = prompt.strip()
         if not prompt:

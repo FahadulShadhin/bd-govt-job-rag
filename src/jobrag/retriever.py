@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .bm25 import DEFAULT_RRF_WEIGHTS, BM25Index, reciprocal_rank_fusion
 from .chunking import chunk_document
+from .chunks_md import write_chunks_md
 from .embedding import embed
 from .vector_store import (
     add_chunks,
@@ -84,10 +85,16 @@ def index_document(
     chunks = chunk_document(pages_path, table_style=table_style)
     if not chunks:
         _logger.warning("No chunks produced from %s", out_dir)
+        write_chunks_md(out_dir, chunks, out_dir.name)
         return {"document": out_dir.name, "chunks": 0, "embedded": 0, "status": "empty"}
 
     source_pdf = chunks[0]["meta"].get("source_pdf", out_dir.name)
     fingerprint = chunks[0]["meta"].get("fingerprint", "")
+
+    # Always keep the human-readable chunk export in sync with the chunks,
+    # even when the vector index is already up to date (also backfills old
+    # outputs that predate chunks.md).
+    write_chunks_md(out_dir, chunks, source_pdf)
 
     if not force and fingerprint:
         stored_count, stored_fp = document_status(source_pdf)

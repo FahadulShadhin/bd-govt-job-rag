@@ -934,6 +934,9 @@ def test_index_document_skips_an_unchanged_fingerprint(monkeypatch, tmp_path):
     assert result["status"] == "unchanged"
     assert result["embedded"] == 0
     assert calls == {"embedded": 0, "deleted": 0}, "unchanged doc must be a no-op"
+    chunks_md = (tmp_path / "chunks.md").read_text(encoding="utf-8")
+    assert "# Chunks — `circular`" in chunks_md
+    assert "**Total chunks:** 3" in chunks_md
 
 
 def test_index_document_replaces_rows_when_the_fingerprint_changes(
@@ -968,6 +971,55 @@ def test_index_document_replaces_rows_when_the_fingerprint_changes(
     assert result["status"] == "indexed"
     assert calls["deleted"] == 1, "stale rows must be removed first"
     assert calls["embedded"] == 3 and calls["added"] == 3
+    chunks_md = (tmp_path / "chunks.md").read_text(encoding="utf-8")
+    assert "**Total chunks:** 3" in chunks_md
+    assert "| **পদের নাম** | পদ 1 |" in chunks_md
+
+
+def test_chunks_md_renders_records_paragraphs_and_chroma_ids():
+    from jobrag.chunks_md import render_chunks_md
+    from jobrag.vector_store import default_chunk_id
+
+    chunks = [
+        {
+            "text": "**পদের নাম:** সহকারী শিক্ষক\n**বয়সসীমা:** ৩৫ বৎসর",
+            "meta": {
+                "source_pdf": "doc", "page": 0, "kind": "record",
+                "n_fields": 2, "has_fields": True, "post_name": "সহকারী শিক্ষক",
+                "age_max": 35, "vacancies": 2, "fingerprint": "fp1",
+            },
+        },
+        {
+            "text": "আবেদনের শেষ তারিখ: ২৫ নভেম্বর ২০২৬।",
+            "meta": {
+                "source_pdf": "doc", "page": 1, "kind": "paragraph",
+                "n_fields": 0, "has_fields": False, "fingerprint": "fp1",
+            },
+        },
+    ]
+
+    markdown = render_chunks_md(chunks, "doc")
+
+    assert "# Chunks — `doc`" in markdown
+    assert "**Breakdown:** 1 record, 1 paragraph" in markdown
+    assert "| **পদের নাম** | সহকারী শিক্ষক |" in markdown
+    assert "| **বয়সসীমা** | ৩৫ বৎসর |" in markdown
+    assert "Age max: **35**" in markdown
+    assert "Vacancies: **2**" in markdown
+    assert f"`{default_chunk_id(0, chunks[0])}`" in markdown
+    assert f"`{default_chunk_id(1, chunks[1])}`" in markdown
+    assert "> আবেদনের শেষ তারিখ: ২৫ নভেম্বর ২০২৬।" in markdown
+
+
+def test_chunks_md_handles_an_output_with_no_chunks(tmp_path):
+    from jobrag.chunks_md import write_chunks_md
+
+    target = write_chunks_md(tmp_path, [], "empty-doc")
+
+    assert target == tmp_path / "chunks.md"
+    text = target.read_text(encoding="utf-8")
+    assert "**Total chunks:** 0" in text
+    assert "No chunks were produced" in text
 
 
 def test_index_document_requires_pages_json(tmp_path):

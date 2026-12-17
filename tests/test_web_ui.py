@@ -124,6 +124,19 @@ def test_source_labels_are_numbered_like_the_context():
     assert "কম্পিউটার অপারেটর" in labels[0]
 
 
+def test_source_texts_match_the_retrieved_chunks():
+    texts = app._source_texts(HITS)
+    assert len(texts) == len(HITS)
+    assert "বয়সসীমা" in texts[0]
+    assert "বেতন স্কেল" in texts[1]
+
+
+def test_source_text_formatting_escapes_html_and_keeps_bold_fields():
+    rendered = app._format_source_text("<script>x</script>\n**পদের নাম:** সহকারী")
+    assert "&lt;script&gt;x&lt;/script&gt;" in rendered
+    assert "<strong>পদের নাম:</strong> সহকারী" in rendered
+
+
 def test_no_hits_message_names_the_filter():
     session = Session(
         config=LLMConfig(backend="extractive"),
@@ -174,6 +187,28 @@ def test_empty_state_and_chat_input_render(app_test):
     assert any(e.label == "Background job" for e in app_test.expander)
 
 
+def test_suggested_questions_are_shown_and_start_a_turn(app_test):
+    labels = [button.label for button in app_test.button]
+    suggestions = [
+        question for question in app._SUGGESTED_QUESTIONS if question in labels
+    ]
+    assert len(app._SUGGESTED_QUESTIONS) == 5
+    assert suggestions == list(app._SUGGESTED_QUESTIONS)
+
+    target = app._SUGGESTED_QUESTIONS[0]
+    next(b for b in app_test.button if b.label == target).click().run()
+
+    assert not app_test.exception
+    messages = app_test.session_state["jr_messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[0]["content"] == target
+    assert messages[1]["sources"]
+    # Starter questions disappear once the conversation has begun.
+    assert not any(
+        b.label == target for b in app_test.button
+    )
+
+
 def test_turn_streams_answer_and_shows_sources(app_test):
     app_test.chat_input[0].set_value("কম্পিউটার অপারেটর পদের বয়সসীমা কত?").run()
 
@@ -183,9 +218,21 @@ def test_turn_streams_answer_and_shows_sources(app_test):
     assistant = messages[1]
     assert "কম্পিউটার অপারেটর" in assistant["content"]
     assert assistant["sources"][0].startswith("[1] NDR20261127")
-    # The answer bubble is rendered and the citations are collapsed under it.
+    assert "বয়সসীমা" in assistant["source_texts"][0]
+    assert "বেতন স্কেল" in assistant["source_texts"][1]
+    # The answer bubble is rendered and the citations are collapsed under it,
+    # each citation with the retrieved chunk text.
     assert len(app_test.chat_message) == 2
     assert any(e.label.startswith("Sources") for e in app_test.expander)
+    source_blocks = [
+        m.value
+        for m in app_test.markdown
+        if m.value.startswith('<div class="jr-source-text">')
+    ]
+    assert len(source_blocks) == 2
+    assert "বয়সসীমা" in source_blocks[0]
+    assert "<strong>পদের নাম:</strong>" in source_blocks[0]
+    assert "বেতন স্কেল" in source_blocks[1]
 
     session = app_test.session_state["jobrag_session"]
     assert len(session.history) == 1
@@ -244,6 +291,7 @@ def test_no_hits_turn_is_not_added_to_model_history(app_test, monkeypatch):
     assert [m["role"] for m in messages] == ["user", "assistant"]
     assert "No matching chunks" in messages[1]["content"]
     assert messages[1]["sources"] == []
+    assert messages[1]["source_texts"] == []
     assert app_test.session_state["jobrag_session"].history == []
 
 
