@@ -654,13 +654,41 @@ def _run_turn(session: Session, query: str) -> None:
         st.markdown(query)
 
     with st.chat_message("assistant"):
+        structured = None
         try:
             with st.spinner("Searching…"):
-                hits = chat_mod.retrieve_for(session, query)
+                structured = chat_mod.structured_for(session, query)
+                if structured is None:
+                    hits = chat_mod.retrieve_for(session, query)
         except Exception as exc:  # missing index, embedding failure, …
             notice = f"Retrieval failed: {exc}"
             _render_notice(notice)
             messages.append({"role": "notice", "content": notice})
+            return
+
+        if structured is not None:
+            hits = structured.hits
+            session.last_hits = hits
+            answer = structured.answer
+            labels = _source_labels(hits)
+            texts = _source_texts(hits)
+            st.markdown(answer)
+            _render_sources(labels, texts)
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": answer,
+                    "sources": labels,
+                    "source_texts": texts,
+                }
+            )
+            if hits:
+                chat_mod.record_turn(
+                    session, query, hits, answer,
+                    context_hits=chat_mod.history_context_hits(hits),
+                )
+            else:
+                session.last_answer = answer
             return
 
         session.last_hits = hits

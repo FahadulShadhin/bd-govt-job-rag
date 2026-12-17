@@ -1582,6 +1582,152 @@ def test_retrieve_for_passes_filters_through(monkeypatch):
     }
 
 
+def test_follow_up_queries_are_detected_across_scripts():
+    import jobrag.chat as chat_mod
+
+    assert chat_mod.is_follow_up("okhane apply er link dau")
+    assert chat_mod.is_follow_up("সেখানে আবেদনের লিংক দাও")
+    assert chat_mod.is_follow_up("what is the deadline?")
+    assert chat_mod.is_follow_up("that post er salary koto?")
+    # Queries that name their own topic are not follow-ups.
+    assert not chat_mod.is_follow_up("bangladesh police e abedon kora jabe?")
+    assert not chat_mod.is_follow_up("Assistant Teacher")
+    assert not chat_mod.is_follow_up("কম্পিউটার অপারেটর পদের বয়সসীমা কত?")
+    assert not chat_mod.is_follow_up("সব পদ তালিকা দাও")
+
+
+def test_retrieve_for_resolves_follow_up_with_previous_turn(monkeypatch):
+    import jobrag.chat as chat_mod
+    from jobrag.chat import Session
+    from jobrag.llm import LLMConfig
+
+    seen = {}
+
+    def fake_retrieve(query, top_k=5, where=None, post=None, mode="hybrid"):
+        seen["query"] = query
+        return []
+
+    monkeypatch.setattr(chat_mod, "retrieve", fake_retrieve)
+    session = Session(config=LLMConfig(backend="extractive"))
+    session.history.append({
+        "query": "bangladesh police e abedon kora jabe?",
+        "resolved_query": "bangladesh police e abedon kora jabe?",
+        "context": "OLD CONTEXT",
+        "answer": "হ্যাঁ, বাংলাদেশ পুলিশে অনলাইনে আবেদন করা যায় [1]।",
+    })
+
+    chat_mod.retrieve_for(session, "okhane apply er link dau")
+
+    query = seen["query"]
+    assert "bangladesh police e abedon kora jabe?" in query
+    assert "okhane apply er link dau" in query
+    # The previous answer is in Bangla; adding it helps a Banglish follow-up.
+    assert "বাংলাদেশ পুলিশে" in query
+    assert "[1]" not in query, "citation markers are noise for retrieval"
+
+    # A query that names its own topic is not expanded.
+    chat_mod.retrieve_for(session, "কম্পিউটার অপারেটর পদের বয়সসীমা কত?")
+    assert seen["query"] == "কম্পিউটার অপারেটর পদের বয়সসীমা কত?"
+
+
+def test_iter_answer_sends_resolved_question_for_a_follow_up():
+    import jobrag.chat as chat_mod
+    from jobrag.chat import Session
+    from jobrag.llm import LLMConfig
+
+    calls = []
+
+    class FakeClient:
+        prompt_budget = None
+
+        def stream(self, messages):
+            calls.append(messages)
+            yield "লিংক [1]"
+
+    session = Session(
+        config=LLMConfig(backend="local", base_url="http://test/v1",
+                         api_key="k", model="m")
+    )
+    session._client = FakeClient()
+    session.history.append({
+        "query": "bangladesh police e abedon kora jabe?",
+        "resolved_query": "bangladesh police e abedon kora jabe?",
+        "context": "OLD CONTEXT",
+        "answer": "হ্যাঁ [1]।",
+    })
+    hits = [_hit("**পদের নাম:** কম্পিউটার অপারেটর\nআবেদনের লিংক")]
+
+    out = "".join(
+        chat_mod.iter_answer(session, "okhane apply er link dau", hits)
+    )
+
+    assert out == "লিংক [1]"
+    messages = calls[0]
+    current = messages[-1]["content"]
+    assert current.startswith("CONTEXT:")
+    assert "bangladesh police e abedon kora jabe?" in current
+    assert "okhane apply er link dau" in current
+    # History is still replayed with its own context (citation invariant 14).
+    assert any(
+        m["role"] == "user" and "OLD CONTEXT" in m["content"]
+        for m in messages[:-1]
+    )
+
+
+def test_follow_up_resolution_chains_across_turns():
+    import jobrag.chat as chat_mod
+    from jobrag.chat import Session
+    from jobrag.llm import LLMConfig
+
+    session = Session(config=LLMConfig(backend="extractive"))
+    hits = [_hit("x")]
+
+    chat_mod.record_turn(
+        session, "bangladesh police e abedon kora jabe?", hits, "হ্যাঁ"
+    )
+    assert (
+        session.history[0]["resolved_query"]
+        == "bangladesh police e abedon kora jabe?"
+    )
+
+    chat_mod.record_turn(
+        session, "okhane apply er link dau", hits, "লিংক"
+    )
+    second = session.history[1]["resolved_query"]
+    assert "bangladesh police" in second
+    assert "okhane apply er link dau" in second
+
+    third = chat_mod.resolve_query(session, "tar deadline koto?")
+    assert "bangladesh police" in third
+    assert "okhane apply er link dau" in third
+    assert "tar deadline koto?" in third
+
+
+def test_build_messages_keeps_previous_turn_when_current_context_is_large():
+    from jobrag.answer import build_messages, estimate_tokens
+
+    hits = [
+        _hit("**পদের নাম:** কম্পিউটার অপারেটর\n" + "যোগ্যতা ও অভিজ্ঞতা। " * 80)
+    ]
+    history = [{
+        "query": "bangladesh police e abedon kora jabe?",
+        "context": "[1] NDR p.1\n" + "পুরনো প্রসঙ্গ। " * 20,
+        "answer": "হ্যাঁ, বাংলাদেশ পুলিশে আবেদন করা যায় [1]।",
+    }]
+
+    messages = build_messages(
+        "bangladesh police e abedon kora jabe? — okhane apply er link dau",
+        hits, history, max_prompt_tokens=1000,
+    )
+
+    total = sum(estimate_tokens(m["content"]) + 8 for m in messages)
+    assert total <= 1000
+    joined = "\n".join(m["content"] for m in messages)
+    assert "bangladesh police e abedon kora jabe?" in joined
+    assert "হ্যাঁ, বাংলাদেশ পুলিশে আবেদন করা যায়" in joined
+    assert "okhane apply er link dau" in messages[-1]["content"]
+
+
 def test_backend_failure_falls_back_to_the_extractive_answerer():
     import jobrag.chat as chat_mod
     from jobrag.chat import Session

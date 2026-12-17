@@ -5,6 +5,11 @@ fully on-device. Most circulars are image-only scans, so the pipeline starts
 with OCR, keeps the table structure (one row = one job post), chunks each
 posting, indexes it, and answers with citations back to the source PDF and page.
 
+Indexing also maintains a small **structured SQLite job database**. Exhaustive
+questions — “list all posts”, “how many vacancies”, “salary above 50,000” —
+are answered deterministically from that database; open-ended fact questions
+(“কম্পিউটার অপারেটর পদের বয়সসীমা কত?”) still use hybrid retrieval and the LLM.
+
 ## Architecture
 
 ![High-level architecture: crawler and OCR/RAG indexing run as two separate background jobs, then online question → hybrid retrieval → LLM → chat](docs/jobrag-diagram.jpg)
@@ -37,11 +42,14 @@ by request-driven online answering.
    from crawler to watcher is asynchronous through downloaded PDFs; within the
    job, OCR → chunking → embedding → indexing runs sequentially.
 
-3. **Online — question answering (request-driven, not a background job).** The
-   question is embedded with the same E5 model, fused with **BM25** rankings
-   via reciprocal rank fusion, and the top evidence is passed to
-   **gpt-oss-20b** via LM Studio (or a cloud model such as `gpt-4o-mini`, with
-   an extractive fallback). Answers stream with numbered source citations.
+3. **Online — question answering (request-driven, not a background job).** A
+   deterministic router first checks for exhaustive list/count/filter shapes.
+   Those are answered from the **SQLite job database** with exact totals and
+   citations. Everything else is embedded with the same E5 model, fused with
+   **BM25** rankings via reciprocal rank fusion, and the top evidence is
+   passed to **gpt-oss-20b** via LM Studio (or a cloud model such as
+   `gpt-4o-mini`, with an extractive fallback). Answers stream with numbered
+   source citations.
 
 In combined mode (`jobrag watch documents/ --crawl teletalk`), crawling runs
 synchronously inside the watcher tick, so downloads can block OCR/indexing; the
@@ -130,16 +138,36 @@ jobrag rag "Assistant Teacher" -k 10     # cross-lingual query, more results
 jobrag rag "প্রশিক্ষক" --source NDR20261127 --max-age 35 --post কম্পিউটার
 jobrag rag "www.taxeszonesylhet.gov.bd" --mode bm25   # keyword-only debug
 jobrag rag "Assistant Teacher" --mode semantic        # embeddings-only debug
+jobrag rag "সব পদ তালিকা দাও"            # exhaustive list from SQLite
+jobrag rag "how many vacancies are there?"  # exact total, not top-K
 ```
 
 - Embeddings: `intfloat/multilingual-e5-small` (384-dim), with mandatory
   `query:` / `passage:` role prefixes.
 - Hybrid mode fuses E5 and Okapi BM25 rankings with Reciprocal Rank Fusion.
 - Filters: `--source` (PDF stem), `--post` (post name substring),
-  `--max-age` (age limit ≤ N).
+  `--max-age` (age limit ≤ N). The same filters narrow structured queries.
 - Retrieval quality is measured on a hand-labelled set:
   `python eval_retrieval.py` (currently semantic MRR 1.000, bm25 0.817,
   hybrid 0.885).
+
+Indexing derives `~/.cache/jobrag/jobs.sqlite` from the same ChromaDB chunks
+(`JOBRAG_JOBS_DB` overrides the path). `jobrag watch` and
+`jobrag retriever build-index` keep it in sync automatically; an existing
+index is backfilled on the next run without re-embedding or re-OCR. To inspect
+or rebuild it directly:
+
+```bash
+jobrag jobs stats                         # records / complete rows / circulars
+jobrag jobs sync                          # rebuild from ChromaDB
+jobrag jobs list --post কম্পিউটার --min-salary 24000
+jobrag jobs query "how many vacancies are there?"
+jobrag jobs list --qualification স্নাতক --limit 20 --json
+```
+
+Exhaustive questions use deterministic formatting (no model), so a count or a
+list cannot be shortened by a context window. Fact questions such as
+“কম্পিউটার অপারেটর পদের বয়সসীমা কত?” stay on hybrid RAG.
 
 ### 4. Chat UI
 
@@ -151,7 +179,9 @@ streamlit run app.py
 The sidebar picks the backend, retrieval mode, chunk count and filters. Slash
 commands work in the input: `/help`, `/k N`, `/mode hybrid|semantic|bm25`,
 `/source STEM`, `/post TEXT`, `/max-age N`, `/filter off`, `/sources`, `/model`,
-`/clear`.
+`/clear`. Exhaustive list/count/filter questions use the structured database
+(and honour the same source/post/max-age filters); suggested fact questions
+keep using hybrid RAG.
 
 Answer backends (`.env` in the working directory; see `.env.example`):
 
@@ -225,11 +255,12 @@ the package first (`uv pip install -e .`) so the scripts can find the
 `app.py` (Streamlit UI) is at the repository root; the package lives in
 `src/jobrag/`:
 
-- `cli.py` — `jobrag ocr / render / inspect / crawl / rag / retriever / watch`
+- `cli.py` — `jobrag ocr / render / inspect / crawl / rag / retriever / jobs / watch`
 - `crawler.py` — download new circular PDFs from job sites into `documents/`
 - `pipeline.py`, `pdf.py`, `ocr/` — extraction (Surya default, Tesseract fallback)
 - `htmlfrag.py`, `render.py` — HTML fragments → tables/paragraphs → markdown
 - `chunking.py`, `chunks_md.py`, `embedding.py`, `bm25.py`, `vector_store.py`, `retriever.py` — retrieval
+- `jobs_db.py`, `router.py` — structured job records + deterministic query routing
 - `answer.py`, `llm.py`, `chat.py` — the answer layer
 - `watch.py`, `progress.py` — background processing, periodic crawl + progress output
 

@@ -209,6 +209,63 @@ def test_suggested_questions_are_shown_and_start_a_turn(app_test):
     )
 
 
+def test_structured_query_uses_jobs_db_and_shows_sources(app_test, monkeypatch):
+    import jobrag.jobs_db as jobs_db
+
+    chunks = [
+        {
+            "text": (
+                "**পদের নাম:** কম্পিউটার অপারেটর\n"
+                "**পদের সংখ্যা:** ০৪ টি\n"
+                "**বয়সসীমা:** ৩২ বৎসর\n"
+                "**শিক্ষাগত যোগ্যতা:** ডিপ্লোমা"
+            ),
+            "meta": {
+                "source_pdf": "DOC", "page": 0, "kind": "record",
+                "fingerprint": "fp",
+            },
+        },
+        {
+            "text": (
+                "**পদের নাম:** সহকারী শিক্ষক\n"
+                "**পদের সংখ্যা:** ০২ টি\n"
+                "**বয়সসীমা:** ৩৫ বৎসর\n"
+                "**শিক্ষাগত যোগ্যতা:** স্নাতক"
+            ),
+            "meta": {
+                "source_pdf": "DOC", "page": 1, "kind": "record",
+                "fingerprint": "fp",
+            },
+        },
+    ]
+    stats = jobs_db.sync_jobs_db(chunks)
+    assert stats["with_fields"] == 2
+
+    retrieval_calls = []
+    monkeypatch.setattr(
+        chat_mod, "retrieve",
+        lambda *a, **k: retrieval_calls.append(a) or [],
+    )
+
+    app_test.chat_input[0].set_value("সব পদ তালিকা দাও").run()
+
+    assert not app_test.exception
+    messages = app_test.session_state["jr_messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assistant = messages[1]
+    assert "মিলে যাওয়া জব রেকর্ড" in assistant["content"]
+    assert len(assistant["sources"]) == 2
+    assert assistant["sources"][0].startswith(
+        "[1] DOC p.1 · কম্পিউটার অপারেটর"
+    )
+    assert "কম্পিউটার অপারেটর" in assistant["source_texts"][0]
+    assert retrieval_calls == [], "structured path must skip vector retrieval"
+    session = app_test.session_state["jobrag_session"]
+    assert len(session.last_hits) == 2
+    assert len(session.history) == 1
+    assert "[2]" in session.history[0]["context"]
+
+
 def test_turn_streams_answer_and_shows_sources(app_test):
     app_test.chat_input[0].set_value("কম্পিউটার অপারেটর পদের বয়সসীমা কত?").run()
 
@@ -279,6 +336,52 @@ def test_multi_turn_replays_each_turns_own_context(app_test, monkeypatch):
     assert "CONTEXT:" in second[1]["content"]
     assert second[2] == {"role": "assistant", "content": "প্রথম উত্তর [1]।"}
     assert "দ্বিতীয় প্রশ্ন?" in second[-1]["content"]
+
+
+def test_follow_up_turn_retrieves_with_the_previous_topic(app_test, monkeypatch):
+    queries: List[str] = []
+    calls: List[List[Dict[str, Any]]] = []
+
+    class FakeClient:
+        def __init__(self, config):
+            pass
+
+        def stream(self, messages):
+            calls.append(messages)
+            yield "উত্তর [1]।"
+
+    monkeypatch.setattr(chat_mod, "LLMClient", FakeClient)
+    monkeypatch.setattr(
+        llm,
+        "resolve_config",
+        lambda backend="auto": LLMConfig(
+            backend="local",
+            base_url="http://test/v1",
+            api_key="k",
+            model="fake",
+        ),
+    )
+    monkeypatch.setattr(
+        chat_mod,
+        "retrieve",
+        lambda query, **kw: queries.append(query) or list(HITS),
+    )
+    app_test.session_state["jobrag_session"].config = llm.resolve_config("local")
+
+    app_test.chat_input[0].set_value(
+        "bangladesh police e abedon kora jabe?"
+    ).run()
+    app_test.chat_input[0].set_value("okhane apply er link dau").run()
+
+    assert not app_test.exception
+    assert queries[0] == "bangladesh police e abedon kora jabe?"
+    assert "bangladesh police e abedon kora jabe?" in queries[1]
+    assert "okhane apply er link dau" in queries[1]
+    assert "bangladesh police" in calls[1][-1]["content"]
+    assert "okhane apply er link dau" in calls[1][-1]["content"]
+    session = app_test.session_state["jobrag_session"]
+    assert len(session.history) == 2
+    assert "bangladesh police" in session.history[1]["resolved_query"]
 
 
 def test_no_hits_turn_is_not_added_to_model_history(app_test, monkeypatch):

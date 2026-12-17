@@ -1,5 +1,5 @@
 """Command line interface: ``jobrag ocr`` / ``render`` / ``inspect`` /
-``crawl`` / ``rag`` / ``retriever`` / ``watch``.
+``crawl`` / ``rag`` / ``retriever`` / ``jobs`` / ``watch``.
 
 RAG imports stay lazy inside their ``_cmd_*`` functions (except
 ``llm.BACKENDS``, which is a plain tuple from a dependency-free module) so
@@ -202,6 +202,64 @@ def _build_parser() -> argparse.ArgumentParser:
     build.add_argument("--force", action="store_true",
                        help="re-embed documents whose fingerprint is unchanged")
 
+    jobs = sub.add_parser(
+        "jobs",
+        help="structured job-records database (SQLite): stats / sync / query / list",
+    )
+    jobs_sub = jobs.add_subparsers(dest="jobs_command", required=True)
+    jobs_sub.add_parser(
+        "stats", help="summary counts of the structured job database"
+    )
+    jobs_sub.add_parser(
+        "sync",
+        help="rebuild the structured job database from the indexed chunks",
+    )
+    for job_cmd, job_help in (
+        ("query", "route a natural-language question through the structured DB"),
+        ("list", "list/filter complete structured job records"),
+    ):
+        jp = jobs_sub.add_parser(job_cmd, help=job_help)
+        jp.add_argument(
+            "query", nargs="?", default=None,
+            help="natural-language question (query) or post-name text (list)",
+        )
+        jp.add_argument("--post", default=None, metavar="TEXT",
+                        help="post name contains TEXT")
+        jp.add_argument("--qualification", default=None, metavar="TEXT",
+                        help="qualification contains TEXT")
+        jp.add_argument("--source", default=None, metavar="STEM",
+                        help="restrict to one PDF stem")
+        jp.add_argument("--min-age", type=int, default=None, metavar="N",
+                        help="age limit ≥ N")
+        jp.add_argument("--max-age", type=int, default=None, metavar="N",
+                        help="age limit ≤ N")
+        jp.add_argument("--min-vacancies", type=int, default=None, metavar="N",
+                        help="vacancies ≥ N")
+        jp.add_argument("--max-vacancies", type=int, default=None, metavar="N",
+                        help="vacancies ≤ N")
+        jp.add_argument("--min-salary", type=int, default=None, metavar="N",
+                        help="starting salary ≥ N")
+        jp.add_argument("--max-salary", type=int, default=None, metavar="N",
+                        help="maximum salary ≤ N")
+        jp.add_argument("--deadline-before", default=None, metavar="YYYY-MM-DD",
+                        help="application deadline on/before this date")
+        jp.add_argument("--deadline-after", default=None, metavar="YYYY-MM-DD",
+                        help="application deadline on/after this date")
+        jp.add_argument("--limit", type=int, default=None, metavar="N",
+                        help="return at most N rows")
+        jp.add_argument(
+            "--order",
+            choices=("post", "salary_desc", "salary_asc",
+                     "vacancies_desc", "age_asc", "deadline"),
+            default="post", help="result ordering (default: post)",
+        )
+        jp.add_argument(
+            "--aggregate", choices=("count", "sum_vacancies"), default=None,
+            help="deterministic aggregate instead of a row list",
+        )
+        jp.add_argument("--json", action="store_true",
+                        help="emit rows as JSON")
+
     watch = sub.add_parser(
         "watch",
         help="poll for new/changed PDFs and keep OCR output + index up to date",
@@ -391,6 +449,8 @@ def _cmd_retriever_build_index(args: argparse.Namespace) -> int:
 
 
 def _cmd_rag(args: argparse.Namespace) -> int:
+    from .answer import format_sources
+    from .chat import Filters, structured_lookup
     from .retriever import build_index, build_where, format_results, retrieve
     from .vector_store import count
 
@@ -402,6 +462,17 @@ def _cmd_rag(args: argparse.Namespace) -> int:
             f"indexed {stats['documents']} document(s): "
             f"{stats['embedded']} embedded, {stats['unchanged']} unchanged\n"
         )
+
+    structured = structured_lookup(
+        args.query,
+        Filters(source=args.source, post=args.post, max_age=args.max_age),
+    )
+    if structured is not None:
+        print(structured.answer)
+        if structured.hits:
+            print()
+            print(format_sources(structured.hits))
+        return 0
 
     if count() == 0:
         print(
@@ -420,6 +491,93 @@ def _cmd_rag(args: argparse.Namespace) -> int:
         mode=args.mode,
     )
     print(format_results(results, args.query))
+    return 0
+
+
+def _jobs_query_from_args(args: argparse.Namespace):
+    from .jobs_db import JobQuery
+
+    return JobQuery(
+        post_contains=args.post,
+        qualification_contains=args.qualification,
+        source_pdf=args.source,
+        min_age=args.min_age,
+        max_age=args.max_age,
+        min_vacancies=args.min_vacancies,
+        max_vacancies=args.max_vacancies,
+        min_salary=args.min_salary,
+        max_salary=args.max_salary,
+        deadline_before=args.deadline_before,
+        deadline_after=args.deadline_after,
+        limit=args.limit,
+        order=args.order,
+    )
+
+
+def _merge_explicit_query(base, explicit):
+    """Override *base* fields with every non-None CLI flag in *explicit*."""
+    for name in (
+        "post_contains", "qualification_contains", "source_pdf", "min_age",
+        "max_age", "min_vacancies", "max_vacancies", "min_salary",
+        "max_salary", "deadline_before", "deadline_after", "limit",
+    ):
+        value = getattr(explicit, name)
+        if value is not None:
+            setattr(base, name, value)
+    if explicit.order != "post":
+        base.order = explicit.order
+    if explicit.qualification_contains:
+        base.qualification_terms = None
+    return base
+
+
+def _cmd_jobs(args: argparse.Namespace) -> int:
+    from . import jobs_db
+    from .router import route_query
+
+    command = args.jobs_command
+    if command == "stats":
+        stats = jobs_db.db_stats()
+        print(f"db          : {jobs_db.default_db_path()}")
+        print(f"records     : {stats['records']}")
+        print(f"complete    : {stats['complete']}")
+        print(f"circulars   : {stats['circulars']}")
+        print(f"with_deadline: {stats['with_deadline']}")
+        return 0
+
+    if command == "sync":
+        stats = jobs_db.sync_jobs_db()
+        print(
+            f"synced {stats['records']} record(s) "
+            f"({stats['with_fields']} complete) from "
+            f"{stats['sources']} circular(s)"
+        )
+        return 0
+
+    # query / list
+    import json
+
+    explicit = _jobs_query_from_args(args)
+    base = jobs_db.JobQuery()
+    aggregate = args.aggregate
+    text = (args.query or "").strip()
+    if text:
+        if command == "query":
+            decision = route_query(text)
+            if decision.structured:
+                base = decision.query
+                if aggregate is None:
+                    aggregate = decision.aggregate
+            else:
+                base.post_contains = text
+        else:
+            base.post_contains = text
+    spec = _merge_explicit_query(base, explicit)
+    result = jobs_db.query_jobs(spec, aggregate=aggregate)
+    if args.json:
+        print(json.dumps(result.rows, ensure_ascii=False, indent=2))
+        return 0
+    print(jobs_db.format_structured_answer(text or "(structured query)", result))
     return 0
 
 
@@ -579,6 +737,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_retriever_build_index(args)
         if args.command == "watch":
             return _cmd_watch(args)
+        if args.command == "jobs":
+            return _cmd_jobs(args)
         if args.command == "rag":
             return _cmd_rag(args)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:

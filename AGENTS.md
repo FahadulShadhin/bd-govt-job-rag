@@ -13,9 +13,11 @@ glyphs.
 Stage 1 (OCR extraction), Stage 2 (chunking, on-device embedding, ChromaDB
 vector store, hybrid BM25 + semantic retrieval, retrieval CLI), the answer
 layer (the Streamlit web UI in `app.py`, with LM Studio / cloud-API /
-extractive backends and source citations), and the automated circular crawler
-(`crawler.py` / `jobrag crawl`, currently Alljobs by Teletalk) are all
-implemented and tested end-to-end.
+extractive backends and source citations), the automated circular crawler
+(`crawler.py` / `jobrag crawl`, currently Alljobs by Teletalk), and the
+structured job-records layer (`jobs_db.py` + `router.py`: SQLite projection
+for exhaustive list/count/filter questions) are all implemented and tested
+end-to-end.
 
 ## Commands
 
@@ -40,6 +42,13 @@ jobrag render output/<stem>        # rebuild .md/.txt from pages.json, no OCR
 
 jobrag retriever build-index       # chunk + embed output/*/pages.json (idempotent)
 jobrag rag "সহকারী শিক্ষক" [-k N] [--source STEM] [--post TEXT] [--max-age N] [--mode hybrid|semantic|bm25]
+jobrag rag "সব পদ তালিকা দাও"      # exhaustive → structured SQLite (no top-K)
+jobrag rag "how many vacancies are there?"   # exact aggregate
+jobrag jobs stats                  # records / complete rows / circulars
+jobrag jobs sync                   # rebuild jobs.sqlite from ChromaDB
+jobrag jobs list --post কম্পিউটার --min-salary 24000
+jobrag jobs query "how many vacancies are there?"
+jobrag jobs list --qualification স্নাতক --limit 20 --json
 
 jobrag watch documents/            # background: OCR new/changed PDFs + reindex
 jobrag watch documents/ --crawl teletalk  # also crawl the site every --crawl-interval (900 s)
@@ -101,6 +110,28 @@ flowchart TB
     PIPE -.->|"rerender()"| REND
 ```
 
+### Query path (`jobrag rag` / chat / web UI)
+
+```mermaid
+flowchart LR
+    ASK["router.py<br/>exhaustive list/count/filter?"]
+    JOBS[("~/.cache/jobrag/jobs.sqlite<br/>job_records · circulars")]
+    CHROMA[("ChromaDB<br/>jobcirculars")]
+    RAG["retriever.py<br/>E5 + BM25 → RRF"]
+    ANS["answer.py / llm.py<br/>grounded answer"]
+
+    IDX["retriever.index_document<br/>chunk → embed"] --> CHROMA
+    IDX -->|"sync_document_jobs_db"| JOBS
+    ASK -->|"structured"| JOBS
+    ASK -->|"open-ended"| CHROMA
+    CHROMA --> RAG --> ANS
+    JOBS -->|"deterministic list / count / total"| ANS
+```
+
+The router is deliberately conservative: explicit count/total markers,
+explicit exhaustive-list markers, or concrete numeric/date filters take the
+SQLite path. A lone mention of `পদ` / `বয়স` / `deadline` stays on RAG.
+
 ### Data flow (`jobrag ocr`)
 
 0. Optional front door: `crawler.Crawler` (`jobrag crawl`, or `watch --crawl`)
@@ -125,6 +156,14 @@ flowchart TB
 
 `jobrag render` re-runs step 5 only, from stored `pages.json`.
 
+Indexing (`jobrag retriever build-index`, or the watcher) chunks every output,
+embeds it into ChromaDB, and syncs the same chunks into
+`~/.cache/jobrag/jobs.sqlite` through `jobs_db.sync_document_jobs_db` in one
+SQLite transaction per document. An unchanged document is still checked for a
+missing/stale structured projection (`source_status` fingerprint + record
+count) and backfilled without re-embedding. Deleting a PDF prunes its chunks
+and its structured rows together.
+
 ## Module reference
 
 | Module | Responsibility | Key details |
@@ -137,21 +176,23 @@ flowchart TB
 | `htmlfrag.py` | HTML fragment parser → `Paragraph` / `Table`; unwraps inline tags; `_expand_spans` resolves `rowspan`/`colspan` into a rectangular grid | see invariants below |
 | `render.py` | `iter_segments()` — **the single source of truth** for what a document contains; blocks → `Segment(kind, text, page, label)` with `_carry_headers` + page-break `_stitch` applied; `render_pages` joins segments into markdown, `parse_record_fields` is the exact inverse of `render_table_records` | `records` vs `markdown` table styles; synthetic `Column N` labels are never rendered |
 | `pages_io.py` | the `pages.json` schema in one place: `load_pages`, `load_pages_for_document` → `(pages, source_pdf, fingerprint)` | page dimensions live under `size`, **not** `width`/`height` |
-| `chunking.py` | `iter_segments` → embeddable chunks; one `record` = one complete job posting; `MIN_PARAGRAPH_CHARS = 40` drops OCR fragments; `_classify_labels` matches Bangla header *families* by substring; `_extract_scalars` pulls `age_max`/`vacancies` into metadata | metadata is ChromaDB-safe scalars only; Bangla digits become ints in metadata, **never** in the text |
+| `chunking.py` | `iter_segments` → embeddable chunks; one `record` = one complete job posting; `MIN_PARAGRAPH_CHARS = 40` drops OCR fragments; public `classify_labels` / `first_int` / `to_ascii_digits` shared with `jobs_db`; `_extract_scalars` pulls `age_max`/`vacancies` into metadata | metadata is ChromaDB-safe scalars only; Bangla digits become ints in metadata, **never** in the text |
 | `chunks_md.py` | `render_chunks_md` / `write_chunks_md`: one document's chunks → readable `output/<stem>/chunks.md` (records as field/value tables, paragraphs as quotes, deterministic ChromaDB ids); written by `index_document` even for unchanged documents | no OCR, embedding or DB read; atomic `.tmp` + replace; empty outputs still get a `chunks.md` |
 | `embedding.py` | `intfloat/multilingual-e5-small` (384-dim); `embed(texts, role="passage"\|"query")` | **role prefixes are mandatory** — see invariant 12 |
 | `bm25.py` | pure-Python `BM25Index` + `tokenize` (Bangla + Latin + URLs, matching-only) + `reciprocal_rank_fusion` | no second persisted index — built from ChromaDB rows per query; see invariant 16 |
-| `vector_store.py` | ChromaDB `jobcirculars` collection; `upsert` + deterministic ids (`default_chunk_id`, shared with `chunks.md`) + `fingerprint` metadata → idempotent indexing; `load_chunks` (BM25 corpus); `document_status` / `delete_document` | `import chromadb` is *inside* `_ensure_client` |
-| `retriever.py` | `build_index` / `index_document` / `retrieve(mode=hybrid\|semantic\|bm25)` / `_fuse` / `build_where` / `format_results` | skip logic compares `meta.json` fingerprint *and* chunk count; `index_document` writes/refreshes `chunks.md` before the skip check so backfills need no re-embedding; hybrid fuses E5 + BM25 via RRF; `post=` filters both sides client-side (ChromaDB has no substring operator) |
+| `vector_store.py` | ChromaDB `jobcirculars` collection; `upsert` + deterministic ids (`default_chunk_id`, shared with `chunks.md`) + `fingerprint` metadata → idempotent indexing; `load_chunks` (BM25 corpus); `document_status` / `delete_document` | `import chromadb` is *inside* `_ensure_client`; `delete_document` also prunes `jobs_db` rows via `delete_source` (failure warns, never blocks pruning) |
+| `retriever.py` | `build_index` / `index_document` / `retrieve(mode=hybrid\|semantic\|bm25)` / `_fuse` / `build_where` / `format_results` | skip logic compares `meta.json` fingerprint *and* chunk count; `index_document` writes/refreshes `chunks.md` before the skip check, syncs `jobs_db` after adding chunks, and backfills missing/stale structured rows on unchanged docs; hybrid fuses E5 + BM25 via RRF; `post=` filters both sides client-side (ChromaDB has no substring operator) |
+| `jobs_db.py` | SQLite structured projection at `~/.cache/jobrag/jobs.sqlite` (`JOBRAG_JOBS_DB` overrides): `job_records` (post, vacancies, age limit, qualification, salary range, grade, deadline, source/page, raw chunk text) + `circulars` (deadline/start/fee/age fallback); extraction helpers, `sync_jobs_db`/`sync_document_jobs_db`/`delete_source`/`source_status`, `query_jobs`/`JobQuery`/`StructuredResult`, `result_to_hits`, `format_structured_answer` | derived from the same record chunks via `parse_record_fields` + shared label families; `has_fields=1` marks complete rows (post + vacancies + qualification); circular narrative fallback fills missing age limits; deadline extraction handles Bangla/English numeric + month dates, OCR-corrupted labels, "পর্যন্ত"/period phrasing, and year slip repair; aggregates ignore `limit`; no OCR/embedding/network |
+| `router.py` | deterministic Bangla+English query router: `route_query(query) -> RouteDecision(structured, query=JobQuery, aggregate)` | conservative triggers: explicit count/total, explicit exhaustive list, or concrete numeric/date filter; `কতটি পদ` / `how many posts` / vacancy phrasing sums vacancies while `রেকর্ড`/`jobs`/`records` counts rows; salary (টাকা/হাজার/লাখ/k), age, vacancy, deadline (before/after/date), post and qualification filters; fact questions stay RAG |
 | `answer.py` | `SYSTEM_PROMPT` (context-only grounding), `build_context` / `build_messages` (history replays **its own** context), `extractive_answer`, `format_sources` | citation numbering lives in `hit_label` — see invariant 14 |
 | `llm.py` | `.env` parser (no dependency), `resolve_config(backend=auto\|local\|api\|extractive)`, `LLMClient` streaming wrapper; local context window auto-detected from LM Studio `/api/v0/models` (or `JOBRAG_CONTEXT_TOKENS`) | `openai` imported lazily; LM Studio model auto-detected from `/v1/models` |
-| `chat.py` | chat turn logic: per-turn retrieve → answer → sources, slash commands (`/mode` included), `Session.mode` | `auto` degrades to extractive instead of refusing to run — invariant 15 |
-| `../app.py` | the Streamlit web UI (not part of the package): minimal chat, `st.chat_input` pinned at the bottom, five clickable suggested questions in the empty state, streamed answers, per-answer sources (citation label plus retrieved chunk text), retrieval-mode selector, background-job log tail | reuses `chat.record_turn`/`no_hits_message` so UI history and no-hit messages match the CLI; sidebar widgets re-sync after setting slash commands; `watcher_log_tail()` tails `~/Library/Logs/jobrag/watch.log`
+| `chat.py` | chat turn logic: per-turn route (`structured_lookup`/`structured_for`) → deterministic structured answer or retrieve → answer → sources, slash commands (`/mode` included), `Session.mode`; session filters merge into structured `JobQuery`; `history_context_hits` clips huge lists for history while `session.last_hits` keeps all | structured answers skip the LLM/retrieval; citations reuse `result_to_hits` + `answer.hit_label`; `auto` degrades to extractive instead of refusing to run — invariant 15 |
+| `../app.py` | the Streamlit web UI (not part of the package): minimal chat, `st.chat_input` pinned at the bottom, five clickable suggested questions in the empty state, streamed answers, per-answer sources (citation label plus retrieved chunk text), retrieval-mode selector, background-job log tail | structured branch mirrors RAG sources/history using clipped history context; reuses `chat.record_turn`/`no_hits_message` so UI history and no-hit messages match the CLI; sidebar widgets re-sync after setting slash commands; `watcher_log_tail()` tails `~/Library/Logs/jobrag/watch.log`
 | `pipeline.py` | orchestration, fingerprint cache, batching, artefact writing, `load_document`, `rerender` | |
 | `crawler.py` | `Crawler` + `JobSite` adapters (`TeletalkSite`: `/api/v1/govt-jobs/list?page=N&limit=20`, `/public-details?id=`, PDFs under `/media/<advertisement_file>`; `download_url` fallback), `HttpFetcher` (stdlib urllib, retries/backoff), `CrawlWorker` (`--loop`), atomic validated downloads into `documents/`, SHA-256 dedupe (same PDF under many listings / manual files is stored once and linked in state), state in `~/.cache/jobrag/crawl-state.json` | skip known jobs without a detail request; 7-day recheck for PDF-less listings (`--refresh` overrides); dry-run writes nothing; polite `--delay` between requests; `--max-pages` / `--max-jobs` cap a run; site adapters register in `SITES`; `CrawlWorker` loops every `--interval` seconds and holds an `fcntl` lock on a `.lock` file beside the crawl state |
 | `watch.py` | `Watcher`: optionally crawl first (`--crawl SITE`, throttled by `crawl_interval`, failures warn without aborting), poll PDFs, OCR new/changed files via `process_pdf`, prune deleted PDFs (`output/<stem>` + `delete_document`), then `build_index`; state in `~/.cache/jobrag/watch-state.json`; retry backoff; `fcntl` lock | change detection is size+mtime; no re-OCR/re-embed for unchanged files; deletions get a grace period (`--delete-grace`, persisted as `missing_since`) and are never pruned while the watched root is missing or another live PDF shares the stem; crawl downloads land in the first watched directory |
 | `progress.py` | `progress_bar` / `progress_enabled` — one tqdm bar per run, log lines routed above it | off unless stderr is a TTY; `--no-progress` / `JOBRAG_NO_PROGRESS=1` |
-| `cli.py` | argparse: `ocr` / `render` / `inspect` / `crawl` / `rag` / `retriever build-index` / `watch` | thin; RAG and watcher imports are lazy so `jobrag ocr` never pays for them |
+| `cli.py` | argparse: `ocr` / `render` / `inspect` / `crawl` / `rag` / `retriever build-index` / `jobs stats\|sync\|query\|list` / `watch` | thin; RAG and watcher imports are lazy so `jobrag ocr` never pays for them; `jobrag rag` routes through `chat.structured_lookup` first; `jobs query` routes natural language or falls back to post substring |
 
 ## Invariants — do not break these
 
@@ -263,11 +304,51 @@ flowchart TB
     skip scanning existing files. New sites implement the `JobSite` adapter
     and register in `SITES`; they do not fork the Crawler.
 
+19. **The structured DB is a projection of ChromaDB, not a second source of
+    truth.** `jobs_db` rows are derived from the same record chunks (and the
+    raw chunk text is stored for citations), `sync_document_jobs_db` replaces
+    one source in one transaction, and `vector_store.delete_document` prunes
+    its rows. Indexing must never re-OCR or re-embed just to populate it; an
+    unchanged document with a missing/stale projection is backfilled from the
+    in-memory chunks. A structured-DB failure is a warning, never a reason to
+    fail the retrieval index. Tests isolate `JOBRAG_JOBS_DB` via
+    `tests/conftest.py` so they never touch the real cache.
+
+20. **Exhaustive questions must never be answered from a top-K window.** The
+    router is the only entry point: explicit count/total, explicit
+    exhaustive-list, or concrete numeric/date filters go to SQLite;
+    open-ended/fact questions (e.g. “কম্পিউটার অপারেটর পদের বয়সসীমা কত?”,
+    “What is the online application deadline?”) stay on hybrid RAG. Keep the
+    router conservative — adding a broad trigger that hijacks fact questions
+    is worse than leaving a rare list query on RAG. Structured answers are
+    formatted deterministically (`format_structured_answer`), not by the LLM,
+    so totals and list lengths cannot be truncated or invented.
+
+21. **Aggregates and citations are exact.** `query_jobs` applies `JobQuery`
+    filters to every complete row; an aggregate ignores a display `limit`,
+    while a list result honours it. `result_to_hits` preserves the row order
+    used by the answer, and `answer.hit_label` remains the single citation
+    formatter — a structured `[n]` and a RAG `[n]` mean the same thing.
+
+22. **Huge structured lists keep their sources even when history is clipped.**
+    `chat.history_context_hits` may store only a prefix in the LLM history to
+    respect the context window, but `session.last_hits` must retain every row
+    for `/sources` and the Streamlit source panel. Clipping is positional, so
+    the stored `[n]` labels still point at the same rows.
+
 ## Known issues / in progress
 
 - None open. Both sample documents render with 0 misaligned fields, 0 stray
   `Column N` labels and 0 orphaned page-break lines (checked by the sanity
   scan in Testing below).
+- Resolved: **structured extraction gaps on the real corpus.** Circulars
+  often state one age rule in the narrative instead of an age column; the
+  projection now falls back to a circular-level upper limit
+  (`extract_circular_age_max`, keyword-windowed so experience years never
+  match). Deadline extraction handles Bangla/English numeric and month dates,
+  OCR-corrupted “শেষ তারিখ” labels (`বশষ তাশরখ`, `রশষ তাত্ত্বরখ`), “পর্যন্ত”
+  and application-period phrasing, and repairs a deadline year that predates
+  the start date. All 44 current circulars now parse a deadline.
 - Resolved: **oversized page → silent empty output** (`NDR20261127.pdf`,
   1780×1622 pt — a full-page scan). Surya's default 8×12288-token slots left
   too few generation tokens after image+prompt, so the dense full-page output
@@ -315,8 +396,25 @@ flowchart TB
   backend configuration, slash-command results, source labels, the watcher
   log tail, plus
   `AppTest` flows for streaming, multi-turn history replay, no-hit turns,
-  sidebar/slash-command sync and unusable-backend handling (skipped when
-  streamlit is not installed; retrieval and the LLM are faked).
+  sidebar/slash-command sync, unusable-backend handling, and a structured
+  list answer with SQLite-backed sources (skipped when streamlit is not
+  installed; retrieval and the LLM are faked).
+- `tests/test_jobs_db.py` — structured extraction + SQLite projection:
+  age/deadline/fee/date parsing (including OCR-corrupted labels and year
+  repair), record field extraction, sync/aggregate/filter/order/limit
+  behaviour, one-source replacement + deletion, status/backfill signals,
+  incomplete-row handling, `result_to_hits`, and deterministic answer
+  formatting.
+- `tests/test_router.py` — routing matrix: fact/conceptual questions stay on
+  RAG; exhaustive list/count/sum-vacancy shapes, qualification/salary/age/
+  vacancy/deadline/post filters, Bangla+English post extraction, and
+  combined filters.
+- `tests/test_structured_integration.py` — the seams: `index_document`
+  sync/backfill/stale-replacement/failure tolerance, `delete_document`
+  structured pruning, chat structured-vs-RAG routing and session filter
+  merge, history-context clipping with full `last_hits`, `jobrag jobs
+  stats|sync|query|list`, and `jobrag rag` structured routing/filters (no
+  ChromaDB, model, network or OCR).
 - The LM Studio path is **not** covered by unit tests (it needs a socket).
   Verified manually by running a throwaway `HTTPServer` that speaks the
   OpenAI protocol and asserting all three auth outcomes: token accepted →
@@ -366,6 +464,20 @@ flowchart TB
   `jobrag retriever build-index` → `jobrag rag "query"`.  Verified against
   all 4 output directories (NACTAR, NDR, 2× advertisement circulars).
   Retrieval returns correct field shapes and no stray `Column N` labels.
+- Structured layer (real corpus): the 44-document ChromaDB corpus projects to
+  390 record chunks, 271 complete job rows across 40 sources, 2,893 listed
+  vacancies and 44 parsed deadlines. Sample routed queries: “সব পদ তালিকা
+  দাও” (271 rows), “how many vacancies are there?” (2,893), “মোট কতটি পদ
+  আছে?” (2,893), “কতটি জব রেকর্ড আছে?” (271), salary ≥ 50,000 (9 rows),
+  deadline ≤ 2026-12-31 (171 rows), “সহকারী শিক্ষক পদে কতটি শূন্যপদ আছে?”
+  (57). Fact questions and `"What is the online application deadline?"`
+  remain on RAG. Re-run this check after changing extraction or routing:
+  load `vector_store.load_chunks()`, sync to a temporary
+  `JOBRAG_JOBS_DB`, and compare `query_jobs`/`db_stats` output.
+- Known pre-existing failure unrelated to this layer:
+  `tests/test_web_ui.py::test_empty_state_and_chat_input_render` expects a
+  “Background job” expander that is commented out in `app.py` at HEAD. The
+  rest of the suite is green.
 - Answer layer (Stage 3): the Streamlit web UI (AppTest smoke run plus the
   `tests/test_web_ui.py` glue tests) verified with structured filters
   (`--source`/`--post`/`--max-age` returning the right subsets, including
@@ -404,4 +516,10 @@ flowchart TB
   history lives in the web app's `st.session_state` (per browser session).
   For LM Studio the local model's context window is auto-detected from
   `/api/v0/models`; set `JOBRAG_CONTEXT_TOKENS` to pin it elsewhere.
-- No git repository yet — nothing is committed.
+- Structured DB: `~/.cache/jobrag/jobs.sqlite` (override with
+  `JOBRAG_JOBS_DB`). It is backfilled automatically by the next
+  `jobrag retriever build-index` or watcher pass; `jobrag jobs sync` rebuilds
+  it from ChromaDB without re-embedding. `jobrag jobs stats` is the quickest
+  health check (`records` vs `complete`).
+- Git repository: leave changes uncommitted unless the user asks for a
+  commit.

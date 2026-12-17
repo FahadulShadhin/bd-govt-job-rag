@@ -299,13 +299,24 @@ def document_status(source_pdf: str) -> tuple[int, str]:
 
 
 def delete_document(source_pdf: str) -> int:
-    """Remove every chunk belonging to *source_pdf*.  Returns rows removed."""
+    """Remove every chunk belonging to *source_pdf*.  Returns rows removed.
+
+    The structured job-record projection (``jobs_db``) is pruned in the same
+    call so deleting a circular can never leave stale rows behind in
+    exhaustive list/count queries.
+    """
     _, collection = _ensure_client()
     got = collection.get(where={"source_pdf": source_pdf}, include=[])
     ids = got.get("ids") or []
     if ids:
         collection.delete(ids=ids)
         _logger.info("Deleted %d stale chunks for %s", len(ids), source_pdf)
+    try:
+        from .jobs_db import delete_source
+
+        delete_source(source_pdf)
+    except Exception as exc:  # structured DB is auxiliary; never block pruning
+        _logger.warning("Could not prune structured rows for %s: %s", source_pdf, exc)
     return len(ids)
 
 

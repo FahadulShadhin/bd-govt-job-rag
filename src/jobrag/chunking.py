@@ -40,6 +40,11 @@ logger = logging.getLogger(__name__)
 #: the chunk text (invariant 9) -- only metadata is converted.
 _BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
+
+def to_ascii_digits(text: str) -> str:
+    """Return *text* with Bangla digits translated to ASCII (for parsing only)."""
+    return text.translate(_BANGLA_DIGITS)
+
 #: Field families whose value is a filterable scalar, mapped to the metadata
 #: key it is stored under.  Both are extracted as the *first* integer in the
 #: value, which matches every real form: ``৩৫ বৎসর`` -> 35, ``০১ (এক)টি`` -> 1.
@@ -50,10 +55,14 @@ _SCALAR_FIELDS: Dict[str, str] = {"age": "age_max", "vacancy": "vacancies"}
 #: so families are matched by substring rather than equality.
 _FIELD_FAMILIES: Dict[str, tuple[str, ...]] = {
     "serial": ("নং", "ক্রমিক", "sl. no"),
-    "post": ("পদের নাম", "নাম, গ্রেড", "post name", "name of post"),
+    "post": (
+        "পদের নাম", "নাম, গ্রেড", "post name", "name of post",
+        "name of the post", "no. of the post", "no of the post",
+        "post title",
+    ),
     "vacancy": ("সংখ্যা", "vacanc"),
     "qualification": ("যোগ্যতা", "অভিজ্ঞতা", "qualification"),
-    "age": ("বয়স", "age limit"),
+    "age": ("বয়স", "age limit", "& age", " age", "age:"),
     "pay": ("বেতন", "pay scale", "salary"),
 }
 
@@ -68,7 +77,7 @@ _REQUIRED_FAMILIES = ("post", "vacancy", "qualification")
 MIN_PARAGRAPH_CHARS = 40
 
 
-def _classify_labels(labels: List[str]) -> Dict[str, Optional[str]]:
+def classify_labels(labels: List[str]) -> Dict[str, Optional[str]]:
     """Map field families to the first label that belongs to them."""
     found: Dict[str, Optional[str]] = {family: None for family in _FIELD_FAMILIES}
     for label in labels:
@@ -79,13 +88,18 @@ def _classify_labels(labels: List[str]) -> Dict[str, Optional[str]]:
     return found
 
 
-def _first_int(value: str) -> Optional[int]:
+def first_int(value: str) -> Optional[int]:
     """First integer in *value*, reading Bangla digits as numbers.
 
     ``৩৫ বৎসর`` -> 35, ``০১ (এক)টি`` -> 1, ``স্নাতক`` -> ``None``.
     """
-    match = re.search(r"\d+", value.translate(_BANGLA_DIGITS))
+    match = re.search(r"\d+", to_ascii_digits(value))
     return int(match.group()) if match else None
+
+
+# Backwards-compatible private aliases used inside this module/tests.
+_classify_labels = classify_labels
+_first_int = first_int
 
 
 def _extract_scalars(

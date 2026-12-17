@@ -31,6 +31,7 @@ import pathlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from . import jobs_db
 from .bm25 import DEFAULT_RRF_WEIGHTS, BM25Index, reciprocal_rank_fusion
 from .chunking import chunk_document
 from .chunks_md import write_chunks_md
@@ -53,6 +54,38 @@ RETRIEVAL_MODES = ("hybrid", "semantic", "bm25")
 # ---------------------------------------------------------------------
 # Indexing
 # ---------------------------------------------------------------------
+
+def _sync_jobs_db(source_pdf: str, chunks: Sequence[Dict[str, Any]]) -> None:
+    """Refresh structured rows for one document; never fail indexing over it."""
+    try:
+        jobs_db.sync_document_jobs_db(source_pdf, chunks)
+    except Exception as exc:  # SQLite lock / permission error
+        _logger.warning("Structured DB sync failed for %s: %s", source_pdf, exc)
+
+
+def _backfill_jobs_db(
+    source_pdf: str, chunks: Sequence[Dict[str, Any]], fingerprint: str = ""
+) -> None:
+    """Populate structured rows for an unchanged document when missing/stale.
+
+    Covers two cases without re-embedding or re-OCR: the first run after the
+    structured layer was added (no ``jobs.sqlite`` yet), and a changed
+    projection after an extraction improvement.  A no-op when the source is
+    already present with matching fingerprint and record count.
+    """
+    expected = sum(1 for chunk in chunks if chunk.get("meta", {}).get("kind") == "record")
+    try:
+        stored_count, stored_fp, populated = jobs_db.source_status(source_pdf)
+    except Exception:
+        stored_count, stored_fp, populated = 0, "", False
+    needs_sync = (
+        not populated
+        or (fingerprint and stored_fp != fingerprint)
+        or stored_count != expected
+    )
+    if needs_sync:
+        _sync_jobs_db(source_pdf, chunks)
+
 
 def index_document(
     out_dir: str | Path,
@@ -99,6 +132,7 @@ def index_document(
     if not force and fingerprint:
         stored_count, stored_fp = document_status(source_pdf)
         if stored_fp == fingerprint and stored_count == len(chunks):
+            _backfill_jobs_db(source_pdf, chunks, fingerprint)
             _logger.info(
                 "%s: unchanged (%d chunks already indexed) — skipping",
                 source_pdf,
@@ -119,6 +153,7 @@ def index_document(
     texts = [c["text"] for c in chunks]
     vectors = embed(texts)
     add_chunks(chunks, vectors)
+    _sync_jobs_db(source_pdf, chunks)
 
     _logger.info("%s: indexed %d chunks", source_pdf, len(chunks))
     return {

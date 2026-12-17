@@ -190,7 +190,22 @@ def build_messages(
     total = int(max_prompt_tokens)
     used = _message_tokens(SYSTEM_PROMPT)
     shell = f"CONTEXT:\n\n\nQUESTION: {query}"
-    context_budget = max(0, total - used - _message_tokens(shell))
+    # Reserve room for the most recent turn's question + answer (not its
+    # context) so a large current context cannot crowd out conversational
+    # memory entirely.  Capped so the current question always keeps priority.
+    history_reserve = 0
+    if history:
+        latest = history[-1]
+        fixed = (
+            _message_tokens(
+                f"CONTEXT:\n\nQUESTION: {latest.get('query', '')}"
+            )
+            + _message_tokens(latest.get("answer", ""))
+        )
+        history_reserve = min(fixed, int(total * 0.35))
+    context_budget = max(
+        0, total - used - _message_tokens(shell) - history_reserve
+    )
     current_context = _fit_context(hits, context_budget)
     current_content = f"CONTEXT:\n{current_context}\n\nQUESTION: {query}"
     current_tokens = _message_tokens(current_content)
