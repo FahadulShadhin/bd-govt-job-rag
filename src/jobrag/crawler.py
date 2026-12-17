@@ -22,7 +22,11 @@ Run once::
 
     jobrag crawl --site teletalk
 
-Or let the watcher poll the site periodically::
+Run as its own background worker (parallel to ``jobrag watch documents/``)::
+
+    jobrag crawl --loop --interval 900
+
+Or let the watcher poll the site periodically in a single process::
 
     jobrag watch documents/ --crawl teletalk
 """
@@ -35,6 +39,8 @@ import json
 import logging
 import os
 import re
+import signal
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -586,3 +592,171 @@ class Crawler:
         _logger.info("%s: downloaded %s (%s)", self.site.name, filename, label)
         # Persist per download so an interrupted run does not redownload.
         self._save_state()
+
+
+# ------------------------------------------------------------------ worker
+class CrawlWorker:
+    """Standalone background crawl worker (``jobrag crawl --loop``).
+
+    Runs crawl passes immediately and then every ``interval`` seconds.  In the
+    two-worker setup this runs alongside ``jobrag watch documents/``: the
+    crawler writes PDFs atomically into the shared watched folder while the
+    watcher runs OCR + indexing on files already on disk.  A lock prevents two
+    crawl workers from sharing the same state file.
+    """
+
+    def __init__(
+        self,
+        site: str = "teletalk",
+        out_dir: str | Path = "documents",
+        *,
+        interval: float = 900.0,
+        delay: float = 0.5,
+        timeout: float = 30.0,
+        retries: int = 3,
+        max_pages: Optional[int] = None,
+        max_jobs: Optional[int] = None,
+        refresh: bool = False,
+        dry_run: bool = False,
+        state_path: str | Path | None = None,
+    ) -> None:
+        if site not in SITES:
+            raise ValueError(
+                f"unknown crawl site {site!r} (choose from: {', '.join(SITE_NAMES)})"
+            )
+        self.site = site
+        self.out_dir = Path(out_dir)
+        self.interval = max(1.0, float(interval))
+        self.delay = max(0.0, float(delay))
+        self.timeout = float(timeout)
+        self.retries = int(retries)
+        self.max_pages = max_pages
+        self.max_jobs = max_jobs
+        self.refresh = bool(refresh)
+        self.dry_run = bool(dry_run)
+        self.state_path = Path(state_path) if state_path else DEFAULT_STATE_PATH
+        self._stop = threading.Event()
+        self._lock_handle = None
+
+    def _run_pass(self) -> Dict[str, Any]:
+        try:
+            crawler = Crawler(
+                site=self.site,
+                out_dir=self.out_dir,
+                delay=self.delay,
+                timeout=self.timeout,
+                retries=self.retries,
+                state_path=self.state_path,
+            )
+            summary = crawler.run(
+                max_pages=self.max_pages,
+                max_jobs=self.max_jobs,
+                dry_run=self.dry_run,
+                refresh=self.refresh,
+            )
+        except Exception as exc:
+            _logger.warning("crawl (%s) failed: %s", self.site, exc)
+            return {
+                "site": self.site,
+                "error": str(exc),
+                "listings": 0,
+                "downloaded": [],
+                "duplicates": [],
+                "existing": 0,
+                "skipped": 0,
+                "planned": [],
+                "failed": [],
+            }
+        self._log_summary(summary)
+        return summary
+
+    def _log_summary(self, summary: Dict[str, Any]) -> None:
+        _logger.info(
+            "crawl (%s): %d listing(s), %d new PDF(s), %d duplicate(s) linked, "
+            "%d already present, %d skipped, %d failed",
+            self.site,
+            summary["listings"],
+            len(summary["downloaded"]),
+            len(summary.get("duplicates", [])),
+            summary["existing"],
+            summary["skipped"],
+            len(summary["failed"]),
+        )
+        for path in summary["downloaded"]:
+            _logger.info("crawl: downloaded %s", path.name)
+        for filename, kept in summary.get("duplicates", []):
+            _logger.info("crawl: %s is identical to %s", filename, kept)
+        for key, error in summary["failed"]:
+            _logger.warning("crawl: %s failed: %s", key, error)
+
+    def run_once(self) -> Dict[str, Any]:
+        """One crawl pass, for cron/launchd or tests."""
+        self._acquire_lock()
+        try:
+            return self._run_pass()
+        finally:
+            self._release_lock()
+
+    def run_forever(self) -> None:
+        """Crawl immediately, then every ``interval`` seconds until signalled."""
+        self._acquire_lock()
+        self._install_signal_handlers()
+        _logger.info(
+            "crawl worker: %s -> %s every %.0fs (state: %s)",
+            self.site,
+            self.out_dir,
+            self.interval,
+            self.state_path,
+        )
+        try:
+            while True:
+                self._run_pass()
+                if self._stop.wait(self.interval):
+                    return
+        finally:
+            self._release_lock()
+            _logger.info("crawl worker stopped")
+
+    # -----------------------------------------------------------------
+    # Process housekeeping
+    # -----------------------------------------------------------------
+
+    def _acquire_lock(self) -> None:
+        """Refuse to run two crawl workers against the same state file."""
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover — non-POSIX
+            return
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.state_path.with_name(self.state_path.name + ".lock")
+        handle = open(lock_path, "w", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            raise RuntimeError(
+                f"another crawl worker is already running (lock file: {lock_path})"
+            )
+        self._lock_handle = handle
+
+    def _release_lock(self) -> None:
+        handle, self._lock_handle = self._lock_handle, None
+        if handle is None:
+            return
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+    def _install_signal_handlers(self) -> None:
+        def request_stop(signum, _frame) -> None:
+            _logger.info("stopping crawl worker (signal %s)", signum)
+            self._stop.set()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(sig, request_stop)
+            except (ValueError, OSError):  # not the main thread
+                pass

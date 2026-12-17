@@ -1,0 +1,100 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="Page-1" id="ckdZtTqHQiqEzx2joCjp">
+    <mxGraphModel dx="1294" dy="877" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-21" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="" vertex="1">
+          <mxGeometry height="220" width="1025" x="455" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-2" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;fontColor=#000000;" value="&lt;font style=&quot;font-size: 14px;&quot;&gt;Background process 1: Crawler&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="200" x="120" y="235" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-12" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-7" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-7" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;OCR&lt;/font&gt;&lt;br&gt;Surya OCR (default)&amp;nbsp;&lt;br&gt;Tesseract fallback" vertex="1">
+          <mxGeometry height="130" width="200" x="500" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-9" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="new PDFs" vertex="1">
+          <mxGeometry height="30" width="60" x="390" y="340" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-10" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;font style=&quot;font-size: 14px;&quot;&gt;Background process 2: OCR + RAG indexing&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="285" x="825" y="235" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-14" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-11" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-11" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Chunking&lt;/font&gt;&lt;br&gt;one job post per chunk" vertex="1">
+          <mxGeometry height="130" width="200" x="760" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-16" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-13" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-15">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-13" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Embedding&lt;/font&gt;&lt;br&gt;intfloat/multilingual-e5-small" vertex="1">
+          <mxGeometry height="130" width="200" x="1000" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-15" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Vector DB&lt;/font&gt;&lt;br&gt;ChromaDB" vertex="1">
+          <mxGeometry height="130" width="200" x="1240" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-17" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="" vertex="1">
+          <mxGeometry height="220" width="320" x="60" y="265" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-5" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="polls for new PDFs | OCR -&amp;gt; index is sequential" vertex="1">
+          <mxGeometry height="30" width="285" x="787.5" y="455" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-22" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-19" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-19" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Crawler&lt;/font&gt;&lt;br&gt;downloads job circular PDFs" vertex="1">
+          <mxGeometry height="130" width="200" x="120" y="300" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-23" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="async process | every 15 minutes" vertex="1">
+          <mxGeometry height="30" width="285" x="77.5" y="455" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-24" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" value="" vertex="1">
+          <mxGeometry height="260" width="1025" x="455" y="590" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-28" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-26" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.875;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-26" parent="1" style="ellipse;shape=cloud;whiteSpace=wrap;html=1;perimeter=cloudPerimeter;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Question&lt;/font&gt;&lt;br&gt;Bangla/English query" vertex="1">
+          <mxGeometry height="170" width="190" x="470" y="630" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-27" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Hybrid retrieval&lt;/font&gt;&lt;br&gt;&lt;div&gt;E5 + BM25&lt;/div&gt;&lt;div&gt;top 15 evidence chunks&lt;/div&gt;" vertex="1">
+          <mxGeometry height="130" width="200" x="710" y="650" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-29" parent="1" style="shape=image;html=1;verticalAlign=top;verticalLabelPosition=bottom;labelBackgroundColor=#ffffff;imageAspect=0;aspect=fixed;image=https://icons.diagrams.net/assets/phosphor-duotone/1/Robot.svg;labelPerimeter=1;" value="" vertex="1">
+          <mxGeometry height="48" width="48" x="1024.5" y="600" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-30" parent="1" style="shape=image;html=1;verticalAlign=top;verticalLabelPosition=bottom;labelBackgroundColor=#ffffff;imageAspect=0;aspect=fixed;image=https://icons.diagrams.net/icon-cache1/Basic-2519/user-793.svg;labelPerimeter=1;" value="" vertex="1">
+          <mxGeometry height="38" width="38" x="546" y="605" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-35" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-31" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.875;exitY=0.5;exitDx=0;exitDy=0;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-34">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-31" parent="1" style="ellipse;shape=cloud;whiteSpace=wrap;html=1;perimeter=cloudPerimeter;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;LLM answer&lt;/font&gt;&lt;br&gt;gpt-oss-20b (local)" vertex="1">
+          <mxGeometry height="170" width="190" x="950" y="630" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-32" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-27" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.105;entryY=0.5;entryDx=0;entryDy=0;entryPerimeter=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-31">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-34" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;fillColor=#f5f5f5;fontColor=#333333;strokeColor=#666666;strokeWidth=2;" value="&lt;font style=&quot;font-size: 18px;&quot;&gt;Chat&lt;/font&gt;&lt;br&gt;streamed answer | numbered source citation" vertex="1">
+          <mxGeometry height="130" width="270" x="1180" y="650" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-36" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;font style=&quot;font-size: 14px;&quot;&gt;Online&lt;/font&gt;" vertex="1">
+          <mxGeometry height="30" width="60" x="937.5" y="560" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-37" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="multi turn conversation | synchronous per user turn" vertex="1">
+          <mxGeometry height="30" width="320" x="807.5" y="820" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-38" edge="1" parent="1" source="Mn-6v-IAMFYf3Se09SzA-15" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;strokeWidth=2;" target="Mn-6v-IAMFYf3Se09SzA-27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="Mn-6v-IAMFYf3Se09SzA-39" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="stored vectors + chunked text" vertex="1">
+          <mxGeometry height="30" width="220" x="935" y="510" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

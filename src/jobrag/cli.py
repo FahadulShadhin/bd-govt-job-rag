@@ -149,6 +149,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--state", type=Path, default=None,
         help="crawler bookkeeping file (default: ~/.cache/jobrag/crawl-state.json)",
     )
+    crawl.add_argument(
+        "--loop", action="store_true",
+        help="keep crawling forever; run alongside `jobrag watch documents/`",
+    )
+    crawl.add_argument(
+        "--interval", type=float, default=900.0, metavar="SECONDS",
+        help="seconds between crawl passes with --loop (default: 900)",
+    )
 
     rag = sub.add_parser("rag", help="retrieve job postings matching a query")
     rag.add_argument("query", help="query in Bangla, English, or mixed")
@@ -440,7 +448,31 @@ def _print_crawl(summary: dict, dry_run: bool = False) -> None:
 
 
 def _cmd_crawl(args: argparse.Namespace) -> int:
-    from .crawler import Crawler
+    from .crawler import Crawler, CrawlWorker
+
+    if args.loop:
+        formatter = logging.Formatter(
+            "%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"
+        )
+        for handler in logging.getLogger().handlers:
+            handler.setFormatter(formatter)
+        for noisy in ("httpx", "httpcore", "urllib3"):
+            logging.getLogger(noisy).setLevel(logging.WARNING)
+        worker = CrawlWorker(
+            site=args.site,
+            out_dir=args.out,
+            interval=args.interval,
+            delay=args.delay,
+            timeout=args.timeout,
+            retries=args.retries,
+            max_pages=args.max_pages,
+            max_jobs=args.max_jobs,
+            refresh=args.refresh,
+            dry_run=args.dry_run,
+            state_path=args.state,
+        )
+        worker.run_forever()
+        return 0
 
     crawler = Crawler(
         site=args.site,

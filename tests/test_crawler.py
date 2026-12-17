@@ -12,12 +12,14 @@ import urllib.error
 
 import pytest
 
+from jobrag import cli
 from jobrag import crawler as crawler_mod
 from jobrag.crawler import (
     SITE_NAMES,
     TELETALK_API,
     TELETALK_MEDIA_PREFIX,
     Crawler,
+    CrawlWorker,
     FetchResult,
     HttpFetcher,
 )
@@ -508,3 +510,122 @@ def test_http_fetcher_gives_up_after_retries(monkeypatch):
         fetcher.get("https://x.test/a.pdf")
     assert len(attempts) == 3
     assert sleeps == [0.5, 1.0]
+
+
+# ------------------------------------------------------------- crawl worker
+def _empty_summary():
+    return {
+        "site": "teletalk",
+        "listings": 0,
+        "downloaded": [],
+        "duplicates": [],
+        "existing": 0,
+        "skipped": 0,
+        "planned": [],
+        "failed": [],
+    }
+
+
+def test_crawl_worker_run_once_uses_crawler_and_releases_lock(tmp_path, monkeypatch):
+    calls = []
+
+    class FakeCrawler:
+        def __init__(self, **kwargs):
+            calls.append(("init", kwargs))
+
+        def run(self, **kwargs):
+            calls.append(("run", kwargs))
+            return _empty_summary()
+
+    monkeypatch.setattr(crawler_mod, "Crawler", FakeCrawler)
+    state = tmp_path / "crawl-state.json"
+    worker = CrawlWorker(
+        site="teletalk",
+        out_dir=tmp_path / "documents",
+        interval=5,
+        max_jobs=3,
+        state_path=state,
+    )
+
+    summary = worker.run_once()
+
+    assert summary["listings"] == 0
+    assert calls[0][1]["state_path"] == state
+    assert calls[1][1]["max_jobs"] == 3
+    assert calls[1][1]["dry_run"] is False
+    # The lock is released when the pass ends.
+    other = CrawlWorker(site="teletalk", out_dir=tmp_path, state_path=state)
+    other._acquire_lock()
+    other._release_lock()
+
+
+def test_crawl_worker_refuses_second_worker_on_same_state(tmp_path):
+    state = tmp_path / "crawl-state.json"
+    first = CrawlWorker(site="teletalk", out_dir=tmp_path, state_path=state)
+    first._acquire_lock()
+    try:
+        second = CrawlWorker(site="teletalk", out_dir=tmp_path, state_path=state)
+        with pytest.raises(RuntimeError, match="another crawl worker"):
+            second.run_once()
+    finally:
+        first._release_lock()
+
+
+def test_crawl_worker_run_forever_waits_interval_and_stops(tmp_path):
+    worker = CrawlWorker(
+        site="teletalk", out_dir=tmp_path, state_path=tmp_path / "state.json", interval=42
+    )
+    passes = []
+    waits = []
+    worker._run_pass = lambda: passes.append(1) or _empty_summary()
+    worker._install_signal_handlers = lambda: None
+
+    class StopEvent:
+        def wait(self, timeout):
+            waits.append(timeout)
+            return True
+
+    worker._stop = StopEvent()
+    worker.run_forever()
+
+    assert passes == [1]
+    assert waits == [42.0]
+    # Lock is released on exit.
+    other = CrawlWorker(
+        site="teletalk", out_dir=tmp_path, state_path=tmp_path / "state.json"
+    )
+    other._acquire_lock()
+    other._release_lock()
+
+
+def test_crawl_cli_loop_wires_crawl_worker(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeWorker:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def run_forever(self):
+            seen["forever"] = True
+
+    monkeypatch.setattr(crawler_mod, "CrawlWorker", FakeWorker)
+    rc = cli.main(
+        [
+            "crawl",
+            "--loop",
+            "--interval",
+            "15",
+            "--max-jobs",
+            "2",
+            "--dry-run",
+            "-o",
+            str(tmp_path / "documents"),
+        ]
+    )
+
+    assert rc == 0
+    assert seen["forever"] is True
+    assert seen["interval"] == 15.0
+    assert seen["max_jobs"] == 2
+    assert seen["dry_run"] is True
+    assert seen["out_dir"] == tmp_path / "documents"

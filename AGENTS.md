@@ -29,6 +29,7 @@ python -m pytest tests/ -q         # all tests, pure logic (streamlit tests skip
 python eval_retrieval.py          # retrieval-quality eval (downloads models)
 
 jobrag crawl                       # download new Teletalk circular PDFs into documents/
+jobrag crawl --loop --interval 900 # background crawler worker, pairs with `jobrag watch documents/`
 jobrag crawl --dry-run             # show what would be downloaded
 jobrag crawl --max-pages 1         # only the newest 20 listings
 jobrag crawl --max-jobs 5          # only the 5 newest listings
@@ -146,7 +147,7 @@ flowchart TB
 | `chat.py` | chat turn logic: per-turn retrieve → answer → sources, slash commands (`/mode` included), `Session.mode` | `auto` degrades to extractive instead of refusing to run — invariant 15 |
 | `../app.py` | the Streamlit web UI (not part of the package): minimal chat, `st.chat_input` pinned at the bottom, streamed answers, per-answer sources, retrieval-mode selector, background-job log tail | reuses `chat.record_turn`/`no_hits_message` so UI history and no-hit messages match the CLI; sidebar widgets re-sync after setting slash commands; `watcher_log_tail()` tails `~/Library/Logs/jobrag/watch.log`
 | `pipeline.py` | orchestration, fingerprint cache, batching, artefact writing, `load_document`, `rerender` | |
-| `crawler.py` | `Crawler` + `JobSite` adapters (`TeletalkSite`: `/api/v1/govt-jobs/list?page=N&limit=20`, `/public-details?id=`, PDFs under `/media/<advertisement_file>`; `download_url` fallback), `HttpFetcher` (stdlib urllib, retries/backoff), atomic validated downloads into `documents/`, SHA-256 dedupe (same PDF under many listings / manual files is stored once and linked in state), state in `~/.cache/jobrag/crawl-state.json` | skip known jobs without a detail request; 7-day recheck for PDF-less listings (`--refresh` overrides); dry-run writes nothing; polite `--delay` between requests; `--max-pages` / `--max-jobs` cap a run; site adapters register in `SITES` |
+| `crawler.py` | `Crawler` + `JobSite` adapters (`TeletalkSite`: `/api/v1/govt-jobs/list?page=N&limit=20`, `/public-details?id=`, PDFs under `/media/<advertisement_file>`; `download_url` fallback), `HttpFetcher` (stdlib urllib, retries/backoff), `CrawlWorker` (`--loop`), atomic validated downloads into `documents/`, SHA-256 dedupe (same PDF under many listings / manual files is stored once and linked in state), state in `~/.cache/jobrag/crawl-state.json` | skip known jobs without a detail request; 7-day recheck for PDF-less listings (`--refresh` overrides); dry-run writes nothing; polite `--delay` between requests; `--max-pages` / `--max-jobs` cap a run; site adapters register in `SITES`; `CrawlWorker` loops every `--interval` seconds and holds an `fcntl` lock on a `.lock` file beside the crawl state |
 | `watch.py` | `Watcher`: optionally crawl first (`--crawl SITE`, throttled by `crawl_interval`, failures warn without aborting), poll PDFs, OCR new/changed files via `process_pdf`, prune deleted PDFs (`output/<stem>` + `delete_document`), then `build_index`; state in `~/.cache/jobrag/watch-state.json`; retry backoff; `fcntl` lock | change detection is size+mtime; no re-OCR/re-embed for unchanged files; deletions get a grace period (`--delete-grace`, persisted as `missing_since`) and are never pruned while the watched root is missing or another live PDF shares the stem; crawl downloads land in the first watched directory |
 | `progress.py` | `progress_bar` / `progress_enabled` — one tqdm bar per run, log lines routed above it | off unless stderr is a TTY; `--no-progress` / `JOBRAG_NO_PROGRESS=1` |
 | `cli.py` | argparse: `ocr` / `render` / `inspect` / `crawl` / `rag` / `retriever build-index` / `watch` | thin; RAG and watcher imports are lazy so `jobrag ocr` never pays for them |
@@ -381,8 +382,13 @@ flowchart TB
   `scripts/install-watch-agent.sh` installs the `com.jobrag.watch`
   LaunchAgent running `jobrag watch documents --crawl teletalk` (starts at
   login, restarts on crash); logs go to `~/Library/Logs/jobrag/watch.log`.
-  The script's flags are `--start`, `--stop`, `--restart`, `--status`,
-  `--logs`, `--uninstall`.
+  `--split` installs two parallel LaunchAgents instead: `com.jobrag.watch`
+  runs `jobrag watch documents` (no crawl; log in `watch.log`) and
+  `com.jobrag.crawl` runs `jobrag crawl --loop --interval N` (default 900;
+  `RunAtLoad`, `KeepAlive`; log in `crawl.log`), so downloading never blocks
+  OCR/indexing. Installing either mode removes the other mode's crawler. The
+  script's flags are `--start`, `--stop`, `--restart`, `--status`, `--logs
+  [watch|crawl]`, `--uninstall` (all handle both jobs in split mode).
 - Crawler: `jobrag crawl` (Alljobs by Teletalk public API; state in
   `~/.cache/jobrag/crawl-state.json`, override with `JOBRAG_CRAWL_STATE`).
   The API caps `limit` at 20 per page; a full listing currently takes ~21

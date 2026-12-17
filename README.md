@@ -5,11 +5,47 @@ fully on-device. Most circulars are image-only scans, so the pipeline starts
 with OCR, keeps the table structure (one row = one job post), chunks each
 posting, indexes it, and answers with citations back to the source PDF and page.
 
-```
-PDF ──► OCR / text layer ──► document.md ──► chunks ──► ChromaDB (E5 + BM25)
-                                                            │
-                    Streamlit chat UI ◄── hybrid retrieval ◄┘
-```
+## Architecture
+
+![High-level architecture: crawler and OCR/RAG indexing run as two separate background jobs, then online question → hybrid retrieval → LLM → chat](docs/jobrag-diagram.jpg)
+
+### Overview
+
+The diagram shows two independent background jobs feeding the index, followed
+by request-driven online answering.
+
+1. **Background job 1 — Crawler (async).** `jobrag crawl` automates collecting
+   circular PDFs from Alljobs by Teletalk's public JSON API:
+   - reads listing pages newest-first (20 jobs per page);
+   - skips jobs already recorded in `~/.cache/jobrag/crawl-state.json` without a
+     detail request;
+   - resolves each new job's PDF via the detail endpoint;
+   - verifies the response starts with `%PDF-`, writes it atomically via
+     `.part` + rename into `documents/`, and stores identical PDFs only once
+     using SHA-256 dedupe;
+   - pauses 0.5 s between requests, retries transient HTTP errors, and
+     remembers PDF-less listings for 7 days before rechecking.
+
+   `jobrag crawl --loop --interval 900` runs this pass immediately and then
+   every 15 minutes as a separate process.
+
+2. **Background job 2 — OCR + RAG indexing (async, runs in parallel with the
+   crawler).** A watcher polls for new PDFs, OCRs them with **Surya**
+   (Tesseract fallback), reconstructs the job-post tables, chunks one complete
+   posting per retrieval unit, embeds chunks with **multilingual-e5-small**
+   (384-dim), and stores vectors plus metadata in **ChromaDB**. The handoff
+   from crawler to watcher is asynchronous through downloaded PDFs; within the
+   job, OCR → chunking → embedding → indexing runs sequentially.
+
+3. **Online — question answering (request-driven, not a background job).** The
+   question is embedded with the same E5 model, fused with **BM25** rankings
+   via reciprocal rank fusion, and the top evidence is passed to
+   **gpt-oss-20b** via LM Studio (or a cloud model such as `gpt-4o-mini`, with
+   an extractive fallback). Answers stream with numbered source citations.
+
+In combined mode (`jobrag watch documents/ --crawl teletalk`), crawling runs
+synchronously inside the watcher tick, so downloads can block OCR/indexing; the
+split setup above avoids that.
 
 ## Setup
 
@@ -37,6 +73,7 @@ jobrag crawl --dry-run                   # show what would be downloaded
 jobrag crawl --max-pages 1               # only the newest 20 listings
 jobrag crawl --max-jobs 5                # only the 5 newest listings
 jobrag crawl --refresh                   # re-resolve every listing
+jobrag crawl --loop --interval 900       # background worker: repeat every 15 min
 ```
 
 `jobrag crawl` discovers government-job listings on Alljobs by Teletalk's
@@ -48,7 +85,10 @@ the index never see duplicate copies). Already-downloaded listings are skipped
 without a detail request (`~/.cache/jobrag/crawl-state.json`); a listing with
 no PDF is re-checked after 7 days. Requests pause 0.5 s by default
 (`--delay`). Crawled PDFs then flow through the normal OCR / indexing steps
-below.
+below. `--loop --interval N` keeps the crawler running as its own background
+worker (crawl immediately, then every N seconds until interrupted; a lock
+prevents two crawl workers from sharing the same state file) and pairs with
+`jobrag watch documents/` in a second process.
 
 ### 2. Extract text
 
@@ -119,7 +159,7 @@ Answer backends (`.env` in the working directory; see `.env.example`):
 `auto` (default) tries them in that order and falls back to extractive with a
 warning, so the UI always answers something.
 
-### 5. Keep everything current (background job)
+### 5. Keep everything current (background jobs)
 
 `jobrag watch` polls a folder, OCRs new/changed PDFs, prunes deleted ones and
 refreshes the index. Add `--crawl teletalk` to also download new circulars from
@@ -127,6 +167,17 @@ the job site before each scan (every `--crawl-interval` seconds in the daemon,
 default 900; `--once` always crawls). Unchanged files cost one `stat()` per
 scan. State lives in `~/.cache/jobrag/watch-state.json` (crawl state in
 `~/.cache/jobrag/crawl-state.json`); a lock stops two watchers from overlapping.
+
+**Split crawling and OCR/indexing** so a slow crawl never blocks OCR (each
+launchd job is independent; use only one crawler at a time):
+
+```bash
+# terminal 1 — crawler worker: download new PDFs every 15 min
+jobrag crawl --loop --interval 900
+
+# terminal 2 — watcher worker: OCR + render + index new PDFs continuously
+jobrag watch documents/
+```
 
 **As a command** (foreground, `Ctrl-C` to stop):
 
@@ -139,23 +190,30 @@ jobrag watch documents/ -r --interval 60  # nested folders, slower polling
 jobrag watch documents/ --delete-grace 0  # prune deletions immediately
 ```
 
-**As a script** (macOS LaunchAgent — runs in the background, starts at login,
-restarts on crash, no terminal needed):
+**As a script** (macOS LaunchAgents — run in the background, start at login,
+no terminal needed):
 
 ```bash
-scripts/install-watch-agent.sh            # install + start now
-scripts/install-watch-agent.sh --status   # running or stopped
-scripts/install-watch-agent.sh --logs     # follow the log (tail -f)
-scripts/install-watch-agent.sh --stop     # stop for now (returns at login)
+scripts/install-watch-agent.sh            # combined: watch --crawl teletalk
+scripts/install-watch-agent.sh --split    # split: crawler + watcher in parallel
+scripts/install-watch-agent.sh --split --crawl-interval 900  # crawl every 15 min
+scripts/install-watch-agent.sh --status   # running or stopped (both jobs)
+scripts/install-watch-agent.sh --logs [watch|crawl]  # follow log(s) (tail -f)
+scripts/install-watch-agent.sh --stop     # stop now (returns at login)
 scripts/install-watch-agent.sh --start    # start again
 scripts/install-watch-agent.sh --restart  # stop + start
 scripts/install-watch-agent.sh --uninstall  # stop + remove for good
 ```
 
-The agent runs `.venv/bin/jobrag watch documents --crawl teletalk` from the repo root and logs
-to `~/Library/Logs/jobrag/watch.log` (also `tail -f`-able directly; the chat
-UI's "Background job" expander tails it too). Install the package first
-(`uv pip install -e .`) so the script can find the `jobrag` entry point.
+In `--split` mode `com.jobrag.crawl` runs
+`.venv/bin/jobrag crawl --loop --interval N` (900 by default, restarting on
+crash and logging to `~/Library/Logs/jobrag/crawl.log`) and
+`com.jobrag.watch` runs `.venv/bin/jobrag watch documents` continuously
+without crawling (logging to `~/Library/Logs/jobrag/watch.log`, which the
+chat UI's "Background job" expander tails too). Both run from the repo root
+and write into `documents/`; installing one mode replaces the other. Install
+the package first (`uv pip install -e .`) so the scripts can find the
+`jobrag` entry point.
 
 ## Layout
 
