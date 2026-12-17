@@ -8,3 +8,4 @@ output/
 results/
 .pytest_cache/
 .DS_Store
+*.plan*
